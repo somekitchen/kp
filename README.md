@@ -19,7 +19,7 @@ Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI �
 ## 一键安装
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/somekitchen/kp/main/install.sh | sudo bash
+curl -fsSL https://github.com/somekitchen/kp/raw/refs/heads/main/install.sh | sudo bash
 ```
 
 安装后使用 `kl`：
