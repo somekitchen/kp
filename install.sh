@@ -19,7 +19,11 @@ for cmd in curl tar install; do
   command -v "${cmd}" >/dev/null 2>&1 || die "缺少命令：${cmd}"
 done
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
+SCRIPT_DIR=""
+if [[ -n "${SCRIPT_SOURCE}" ]]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${SCRIPT_SOURCE}")" 2>/dev/null && pwd || true)"
+fi
 TMP_DIR=""
 
 cleanup() {
