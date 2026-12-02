@@ -55,13 +55,17 @@ sudo kl install \
 sudo kl status
 sudo kl nodes
 sudo kl doctor
+kl bbr
+sudo kl bbr enable
 sudo kl export --format clash
 sudo kl export --format surge --output ./surge-nodes.conf
 sudo kl export --format uri
 sudo kl export --format json --output ./nodes.json
 ```
 
-快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`e`=export。
+快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export。
+
+`kl bbr` 只查看 BBR 状态；`sudo kl bbr enable`（或 `sudo kl b enable`）会加载 BBR、将默认队列切换为 `fq`、启用 `bbr` 拥塞控制，并写入 `/etc/sysctl.d/99-proxy-stack-bbr.conf` 持久化。
 
 ## 安装模式
 

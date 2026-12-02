@@ -16,16 +16,17 @@ kl - kp 代理栈管理
   sudo kl status
   sudo kl nodes
   sudo kl doctor
+  kl bbr [status|enable]
   sudo kl export --format FORMAT [--output FILE]
 
 参数：
   MODE: all / xhttp / reality / anytls
   FORMAT: clash / surge / uri / json
-  默认 --mode all；除 help 外均需 sudo
+  默认 --mode all；bbr 状态可直接查看，开启需要 sudo
 
 别名：
   i=install  u=uninstall  s=status
-  n=nodes    d=doctor     e=export
+  n=nodes    d=doctor     b=bbr  e=export
 
 示例：
   sudo kl install --mode xhttp --repair-existing
@@ -75,6 +76,11 @@ case "${1:-help}" in
     shift
     [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
     exec bash "${DEPLOY_SCRIPT}" doctor "$@"
+    ;;
+  bbr|b)
+    shift
+    [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
+    exec bash "${DEPLOY_SCRIPT}" bbr "$@"
     ;;
   export|e)
     shift
