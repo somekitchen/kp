@@ -8,23 +8,28 @@ UNINSTALL_SCRIPT="${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-nginx-xhttp-rea
 
 usage() {
   cat <<'USAGE'
-kl - kp 代理栈快捷命令
+kl - kp 代理栈管理
 
-用法：
-  sudo kl install                 安装全部协议
-  sudo kl install --mode xhttp    只安装指定协议
-  sudo kl uninstall               卸载全部协议
-  sudo kl uninstall --mode xhttp  只卸载指定协议
-  sudo kl status                  查看状态
-  sudo kl doctor                  健康检查
-  sudo kl nodes                   查看节点信息
-  sudo kl export --format clash   导出客户端配置
-  kl help                         显示帮助
+命令：
+  sudo kl install [--mode MODE] [--repair-existing]
+  sudo kl uninstall [--mode MODE] [--yes]
+  sudo kl status
+  sudo kl nodes
+  sudo kl doctor
+  sudo kl export --format FORMAT [--output FILE]
 
-说明：
-  install 默认 --mode all
-  uninstall 默认 --mode all
-  其它命令原样转发给 deploy-nginx-proxy-stack.sh
+参数：
+  MODE: all / xhttp / reality / anytls
+  FORMAT: clash / surge / uri / json
+  默认 --mode all；除 help 外均需 sudo
+
+别名：
+  i=install  u=uninstall  s=status
+  n=nodes    d=doctor     e=export
+
+示例：
+  sudo kl install --mode xhttp --repair-existing
+  sudo kl export --format clash --output ./clash.yaml
 USAGE
 }
 
@@ -37,10 +42,10 @@ for arg in "$@"; do
 done
 
 case "${1:-help}" in
-  help|-h|--help)
+  help|h|-h|--help)
     usage
     ;;
-  install)
+  install|i)
     shift
     [[ -x "${DEPLOY_SCRIPT}" || -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
     if ((has_mode == 0)); then
@@ -48,13 +53,33 @@ case "${1:-help}" in
     fi
     exec bash "${DEPLOY_SCRIPT}" install --no-install-cli "$@"
     ;;
-  uninstall)
+  uninstall|u)
     shift
     [[ -f "${UNINSTALL_SCRIPT}" ]] || { echo "错误：找不到 ${UNINSTALL_SCRIPT}" >&2; exit 1; }
     if ((has_mode == 0)); then
       exec bash "${UNINSTALL_SCRIPT}" --mode all "$@"
     fi
     exec bash "${UNINSTALL_SCRIPT}" "$@"
+    ;;
+  status|s)
+    shift
+    [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
+    exec bash "${DEPLOY_SCRIPT}" status "$@"
+    ;;
+  nodes|n)
+    shift
+    [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
+    exec bash "${DEPLOY_SCRIPT}" nodes "$@"
+    ;;
+  doctor|d)
+    shift
+    [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
+    exec bash "${DEPLOY_SCRIPT}" doctor "$@"
+    ;;
+  export|e)
+    shift
+    [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
+    exec bash "${DEPLOY_SCRIPT}" export "$@"
     ;;
   "")
     usage

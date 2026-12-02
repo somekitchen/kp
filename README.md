@@ -61,6 +61,8 @@ sudo kl export --format uri
 sudo kl export --format json --output ./nodes.json
 ```
 
+快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`e`=export。
+
 ## 安装模式
 
 ```bash
