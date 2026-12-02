@@ -96,10 +96,36 @@ sudo kl uninstall --mode xhttp --yes
 
 状态文件和客户端配置包含敏感凭据，权限仅允许 root 读取。
 
+## 静态伪装站
+
+默认静态站会按域名和随机种子组合不同主题、布局、配色、文案、页面结构和资源，不再与协议固定绑定。已存在的静态站默认复用；修改模板后需要使用 `FORCE_SITE_REWRITE=1` 才会重新生成。
+
+需要更高伪装效果时，可以为每个域名提供独立真实站点：
+
+```text
+/srv/proxy-sites/
+├── xhttp.example.com/
+│   └── index.html
+├── reality.example.com/
+│   └── index.html
+└── anytls.example.com/
+    └── index.html
+```
+
+```bash
+sudo STATIC_SITE_SOURCE_ROOT=/srv/proxy-sites \
+  FORCE_SITE_REWRITE=1 \
+  kl install --mode all --repair-existing
+```
+
+也可以用 `STATIC_SITE_SEED` 固定默认生成站的选择结果，便于重复部署。未设置时每次重新生成会随机选择主题和布局。
+
 ## 安全说明
 
 - 脚本只适用于专用服务器，不应与其它 Web 服务共用 80/443。
 - 公网 443 由 Nginx stream 根据 SNI 转发。
-- 当前混合 SNI 架构不保留真实客户端 IP；需要按 IP 审计或限速时应改造 PROXY protocol 架构。
+- 公网 443 到后端的链路启用 PROXY protocol，XHTTP 与 REALITY 会保留真实客户端 IP。
+- sing-box 1.13+ 已移除入站 PROXY protocol 支持；AnyTLS 通过本机 Nginx stream relay 消费 PROXY 头，真实 IP 可从入口审计日志获取。
+- 入口审计日志默认写入 `/var/log/nginx/proxy-stack-stream.log`；设置 `STREAM_CONN_LIMIT` 可启用按真实 IP 的并发连接限制（`0` 表示不限制）。
 - 默认固定 Xray 与 sing-box 版本，避免自动升级导致配置不可复现。
 - 部署失败会尝试从本次备份自动回滚。

@@ -59,12 +59,23 @@ SING_BOX_KEY_FILE="${SING_BOX_CERT_DIR}/privkey.pem"
 CLIENT_DIR="/root/proxy-stack-clients"
 WEB_ROOT="${WEB_ROOT:-/var/www}"
 ACME_ROOT="${ACME_ROOT:-${WEB_ROOT}/certbot}"
+STATIC_SITE_SOURCE_ROOT="${STATIC_SITE_SOURCE_ROOT:-}"
+STATIC_SITE_SEED="${STATIC_SITE_SEED:-}"
 CERT_HOOK="/etc/letsencrypt/renewal-hooks/deploy/10-proxy-stack-reload-nginx.sh"
 CLI_NAME="${CLI_NAME:-proxy-stack}"
 CLI_INSTALL_DIR="${CLI_INSTALL_DIR:-/usr/local/lib/proxy-stack}"
 CLI_BIN="${CLI_BIN:-/usr/local/bin/${CLI_NAME}}"
 
+NGINX_HTTPS_PORT_EXPLICIT=0
+[[ -n "${NGINX_HTTPS_PORT:-}" ]] && NGINX_HTTPS_PORT_EXPLICIT=1
 NGINX_HTTPS_PORT="${NGINX_HTTPS_PORT:-8443}"
+NGINX_HTTPS_FALLBACK_PORT_EXPLICIT=0
+[[ -n "${NGINX_HTTPS_FALLBACK_PORT:-}" ]] && NGINX_HTTPS_FALLBACK_PORT_EXPLICIT=1
+NGINX_HTTPS_FALLBACK_PORT="${NGINX_HTTPS_FALLBACK_PORT:-8446}"
+ANYTLS_RELAY_PORT_EXPLICIT=0
+[[ -n "${ANYTLS_RELAY_PORT:-}" ]] && ANYTLS_RELAY_PORT_EXPLICIT=1
+ANYTLS_RELAY_PORT="${ANYTLS_RELAY_PORT:-8447}"
+STREAM_LOG="${STREAM_LOG:-/var/log/nginx/proxy-stack-stream.log}"
 NGINX_VER=""
 XHTTP_PORT_EXPLICIT=0
 [[ -n "${XHTTP_PORT:-}" ]] && XHTTP_PORT_EXPLICIT=1
@@ -103,6 +114,7 @@ BACKUP_KEEP="${BACKUP_KEEP:-10}"
 CERT_DRY_RUN_TIMEOUT="${CERT_DRY_RUN_TIMEOUT:-180}"
 CERT_DRY_RUN_STRICT="${CERT_DRY_RUN_STRICT:-0}"
 REALITY_MIN_CLIENT_VER="${REALITY_MIN_CLIENT_VER:-1.8.2}"
+STREAM_CONN_LIMIT="${STREAM_CONN_LIMIT:-0}"
 
 ACTION=""
 MODE="${MODE:-}"
@@ -222,8 +234,14 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   XRAY_VERSION=v26.11.9
   SING_BOX_VERSION=v1.14.6
   WEB_ROOT=/var/www
+  STATIC_SITE_SOURCE_ROOT=/srv/proxy-sites
+  STATIC_SITE_SEED=（可选，固定静态站随机种子；默认每次重建自动随机）
   ANYTLS_PASSWORD
   REALITY_MIN_CLIENT_VER=1.8.2
+  NGINX_HTTPS_FALLBACK_PORT=8446
+  ANYTLS_RELAY_PORT=8447
+  STREAM_CONN_LIMIT=0（每个真实客户端 IP 的并发连接上限，0 表示不限制）
+  STREAM_LOG=/var/log/nginx/proxy-stack-stream.log
   XHTTP_VLESS_ENCRYPTION=0|1（留空时交互安装会询问）
   XHTTP_VLESS_AUTH=mlkem|x25519
   XHTTP_ENCRYPTION=enc XHTTP_DECRYPTION=dec
@@ -274,17 +292,90 @@ validate_port() {
   ((port >= 1024 && port <= 65535))
 }
 
+state_port_or_default() {
+  local protocol="$1"
+  local default_port="$2"
+  local state_port=""
+  if state_has_node "${protocol}"; then
+    state_port="$(jq -r --arg protocol "${protocol}" '.[$protocol].port // empty' "${STATE_FILE}")"
+    [[ -n "${state_port}" ]] && printf '%s' "${state_port}" || printf '%s' "${default_port}"
+  else
+    printf '%s' "${default_port}"
+  fi
+}
+
+install_uses_protocol() {
+  local protocol="$1"
+  [[ "${MODE}" == "all" || "${MODE}" == "${protocol}" ]] && return 0
+  state_has_node "${protocol}"
+}
+
+install_uses_https_fallback() {
+  install_uses_protocol xhttp || install_uses_protocol reality
+}
+
+install_uses_anytls_relay() {
+  install_uses_protocol anytls
+}
+
 validate_ports() {
-  validate_port "${NGINX_HTTPS_PORT}" || die "HTTPS 内部端口不合法：${NGINX_HTTPS_PORT}"
-  validate_port "${XHTTP_PORT}" || die "XHTTP 端口不合法：${XHTTP_PORT}"
-  validate_port "${REALITY_PORT}" || die "REALITY 端口不合法：${REALITY_PORT}"
-  validate_port "${ANYTLS_PORT}" || die "AnyTLS 端口不合法：${ANYTLS_PORT}"
-  [[ "${NGINX_HTTPS_PORT}" != "${XHTTP_PORT}" ]] || die "HTTPS 内部端口和 XHTTP 端口不能相同。"
-  [[ "${NGINX_HTTPS_PORT}" != "${REALITY_PORT}" ]] || die "HTTPS 内部端口和 REALITY 端口不能相同。"
-  [[ "${NGINX_HTTPS_PORT}" != "${ANYTLS_PORT}" ]] || die "HTTPS 内部端口和 AnyTLS 端口不能相同。"
-  [[ "${XHTTP_PORT}" != "${REALITY_PORT}" ]] || die "XHTTP 端口和 REALITY 端口不能相同。"
-  [[ "${XHTTP_PORT}" != "${ANYTLS_PORT}" ]] || die "XHTTP 端口和 AnyTLS 端口不能相同。"
-  [[ "${REALITY_PORT}" != "${ANYTLS_PORT}" ]] || die "REALITY 端口和 AnyTLS 端口不能相同。"
+  local https_port="${NGINX_HTTPS_PORT}"
+  local fallback_port="${NGINX_HTTPS_FALLBACK_PORT}"
+  local relay_port="${ANYTLS_RELAY_PORT}"
+  local state_port
+
+  if [[ -f "${STATE_FILE}" ]] && command -v jq >/dev/null 2>&1; then
+    state_port="$(jq -r '.https_port // empty' "${STATE_FILE}" 2>/dev/null || true)"
+    if [[ -n "${state_port}" ]]; then
+      if [[ "${NGINX_HTTPS_PORT_EXPLICIT}" == "1" && "${state_port}" != "${NGINX_HTTPS_PORT}" ]]; then
+        die "状态文件记录的内部 HTTPS 端口是 ${state_port}，本次参数是 ${NGINX_HTTPS_PORT}。"
+      fi
+      https_port="${state_port}"
+    fi
+    state_port="$(jq -r '.https_fallback_port // empty' "${STATE_FILE}" 2>/dev/null || true)"
+    if [[ -n "${state_port}" ]]; then
+      if [[ "${NGINX_HTTPS_FALLBACK_PORT_EXPLICIT}" == "1" && "${state_port}" != "${NGINX_HTTPS_FALLBACK_PORT}" ]]; then
+        die "状态文件记录的 HTTPS 回落端口是 ${state_port}，本次参数是 ${NGINX_HTTPS_FALLBACK_PORT}。"
+      fi
+      fallback_port="${state_port}"
+    fi
+    state_port="$(jq -r '.anytls_relay_port // empty' "${STATE_FILE}" 2>/dev/null || true)"
+    if [[ -n "${state_port}" ]]; then
+      if [[ "${ANYTLS_RELAY_PORT_EXPLICIT}" == "1" && "${state_port}" != "${ANYTLS_RELAY_PORT}" ]]; then
+        die "状态文件记录的 AnyTLS relay 端口是 ${state_port}，本次参数是 ${ANYTLS_RELAY_PORT}。"
+      fi
+      relay_port="${state_port}"
+    fi
+  fi
+
+  local -a port_specs=("HTTPS:${https_port}")
+  if install_uses_https_fallback; then
+    port_specs+=("HTTPS 回落:${fallback_port}")
+  fi
+  if install_uses_anytls_relay; then
+    port_specs+=("AnyTLS relay:${relay_port}")
+  fi
+  if install_uses_protocol xhttp; then
+    port_specs+=("XHTTP:$(state_port_or_default xhttp "${XHTTP_PORT}")")
+  fi
+  if install_uses_protocol reality; then
+    port_specs+=("REALITY:$(state_port_or_default reality "${REALITY_PORT}")")
+  fi
+  if install_uses_protocol anytls; then
+    port_specs+=("AnyTLS:$(state_port_or_default anytls "${ANYTLS_PORT}")")
+  fi
+
+  local spec label port
+  local seen_ports=" "
+  for spec in "${port_specs[@]}"; do
+    label="${spec%%:*}"
+    port="${spec#*:}"
+    validate_port "${port}" || die "${label} 端口不合法：${port}"
+    case "${seen_ports}" in
+      *" ${port} "*) die "${label} 端口与其它已启用端口重复：${port}" ;;
+    esac
+    seen_ports+="${port} "
+  done
 }
 
 validate_flags() {
@@ -302,6 +393,16 @@ validate_flags() {
   [[ "${CERT_DRY_RUN_STRICT}" == "0" || "${CERT_DRY_RUN_STRICT}" == "1" ]] || die "CERT_DRY_RUN_STRICT 只能是 0 或 1。"
   [[ "${WEB_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "WEB_ROOT 路径格式不合法：${WEB_ROOT}"
   [[ "${REALITY_MIN_CLIENT_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "REALITY_MIN_CLIENT_VER 必须是 x.y.z 格式。"
+  [[ "${STREAM_CONN_LIMIT}" =~ ^[0-9]+$ ]] || die "STREAM_CONN_LIMIT 必须是非负整数。"
+  [[ "${STREAM_LOG}" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "STREAM_LOG 路径格式不合法：${STREAM_LOG}"
+  if [[ -n "${STATIC_SITE_SOURCE_ROOT}" ]]; then
+    [[ "${STATIC_SITE_SOURCE_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ ]] \
+      || die "STATIC_SITE_SOURCE_ROOT 路径格式不合法：${STATIC_SITE_SOURCE_ROOT}"
+    [[ -d "${STATIC_SITE_SOURCE_ROOT}" ]] \
+      || die "STATIC_SITE_SOURCE_ROOT 目录不存在：${STATIC_SITE_SOURCE_ROOT}"
+  fi
+  [[ -z "${STATIC_SITE_SEED}" || "${STATIC_SITE_SEED}" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] \
+    || die "STATIC_SITE_SEED 只能包含字母、数字、点、下划线、冒号和短横线，最长 128 字符。"
   [[ -z "${XHTTP_VLESS_ENCRYPTION}" || "${XHTTP_VLESS_ENCRYPTION}" == "0" || "${XHTTP_VLESS_ENCRYPTION}" == "1" ]] \
     || die "XHTTP_VLESS_ENCRYPTION 只能是 0 或 1。"
   [[ "${XHTTP_VLESS_AUTH}" == "mlkem" || "${XHTTP_VLESS_AUTH}" == "x25519" ]] \
@@ -409,6 +510,7 @@ parse_args() {
       --https-port)
         (($# >= 2)) || die "--https-port 缺少参数。"
         NGINX_HTTPS_PORT="$2"
+        NGINX_HTTPS_PORT_EXPLICIT=1
         shift 2
         ;;
       --repair-existing|--repair-all)
@@ -487,8 +589,11 @@ init_state() {
   if [[ ! -f "${STATE_FILE}" ]]; then
     local tmp
     tmp="$(mktemp "${STATE_DIR}/.state.XXXXXX")"
-    jq -n --argjson port "${NGINX_HTTPS_PORT}" \
-      '{version: 1, https_port: $port, xhttp: null, reality: null, anytls: null}' >"${tmp}"
+    jq -n \
+      --argjson port "${NGINX_HTTPS_PORT}" \
+      --argjson fallback_port "${NGINX_HTTPS_FALLBACK_PORT}" \
+      --argjson relay_port "${ANYTLS_RELAY_PORT}" \
+      '{version: 2, https_port: $port, https_fallback_port: $fallback_port, anytls_relay_port: $relay_port, xhttp: null, reality: null, anytls: null}' >"${tmp}"
     chmod 0600 "${tmp}"
     mv -f "${tmp}" "${STATE_FILE}"
   fi
@@ -497,12 +602,43 @@ init_state() {
 
   local existing_port
   existing_port="$(jq -r '.https_port // empty' "${STATE_FILE}")"
-  if [[ -n "${existing_port}" && "${existing_port}" != "${NGINX_HTTPS_PORT}" ]]; then
-    die "状态文件记录的内部 HTTPS 端口是 ${existing_port}，本次参数是 ${NGINX_HTTPS_PORT}。"
+  if [[ -n "${existing_port}" ]]; then
+    if [[ "${NGINX_HTTPS_PORT_EXPLICIT}" == "1" && "${existing_port}" != "${NGINX_HTTPS_PORT}" ]]; then
+      die "状态文件记录的内部 HTTPS 端口是 ${existing_port}，本次参数是 ${NGINX_HTTPS_PORT}。"
+    fi
+    NGINX_HTTPS_PORT="${existing_port}"
+  fi
+  existing_port="$(jq -r '.https_fallback_port // empty' "${STATE_FILE}")"
+  if [[ -n "${existing_port}" ]]; then
+    if [[ "${NGINX_HTTPS_FALLBACK_PORT_EXPLICIT}" == "1" && "${existing_port}" != "${NGINX_HTTPS_FALLBACK_PORT}" ]]; then
+      die "状态文件记录的 HTTPS 回落端口是 ${existing_port}，本次参数是 ${NGINX_HTTPS_FALLBACK_PORT}。"
+    fi
+    NGINX_HTTPS_FALLBACK_PORT="${existing_port}"
+  fi
+  existing_port="$(jq -r '.anytls_relay_port // empty' "${STATE_FILE}")"
+  if [[ -n "${existing_port}" ]]; then
+    if [[ "${ANYTLS_RELAY_PORT_EXPLICIT}" == "1" && "${existing_port}" != "${ANYTLS_RELAY_PORT}" ]]; then
+      die "状态文件记录的 AnyTLS relay 端口是 ${existing_port}，本次参数是 ${ANYTLS_RELAY_PORT}。"
+    fi
+    ANYTLS_RELAY_PORT="${existing_port}"
   fi
 
   NEW_STATE_FILE="$(mktemp "${STATE_DIR}/.state.new.XXXXXX")"
   cp -a "${STATE_FILE}" "${NEW_STATE_FILE}"
+  local tmp
+  tmp="$(mktemp "${STATE_DIR}/.state.migrate.XXXXXX")"
+  jq \
+    --argjson version 2 \
+    --argjson https_port "${NGINX_HTTPS_PORT}" \
+    --argjson fallback_port "${NGINX_HTTPS_FALLBACK_PORT}" \
+    --argjson relay_port "${ANYTLS_RELAY_PORT}" \
+    '.version = $version
+      | .https_port = $https_port
+      | .https_fallback_port = $fallback_port
+      | .anytls_relay_port = $relay_port' \
+    "${NEW_STATE_FILE}" >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${NEW_STATE_FILE}"
   chmod 0600 "${NEW_STATE_FILE}"
 }
 
@@ -827,6 +963,17 @@ restore_backup() {
   if [[ -d "${BACKUP_DIR}/clients" ]]; then
     cp -a "${BACKUP_DIR}/clients" "${CLIENT_DIR}"
   fi
+
+  local site_backup site_domain site_root
+  if compgen -G "${BACKUP_DIR}/site-*" >/dev/null; then
+    for site_backup in "${BACKUP_DIR}"/site-*; do
+      site_domain="${site_backup##*/site-}"
+      validate_domain "${site_domain}" || die "回滚备份中的静态站域名不合法：${site_domain}"
+      site_root="${WEB_ROOT}/${site_domain}"
+      rm -rf -- "${site_root}"
+      cp -a -- "${site_backup}" "${site_root}"
+    done
+  fi
   restore_file_from_backup "${state_path}" "${STATE_FILE}"
 
   if [[ -f "${STATE_FILE}" ]] && jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null 2>&1; then
@@ -946,20 +1093,43 @@ check_port_availability() {
     fi
   fi
 
-  local port
-  for port in "${NGINX_HTTPS_PORT}" "${XHTTP_PORT}" "${REALITY_PORT}" "${ANYTLS_PORT}"; do
-    if port_is_listening "${port}"; then
-      if [[ "${port}" == "${NGINX_HTTPS_PORT}" ]]         && systemctl is-active --quiet nginx 2>/dev/null         && find "${NGINX_SITES_ENABLED}" -maxdepth 1 -name 'proxy-stack-*' -print -quit 2>/dev/null | grep -q .; then
-        continue
-      fi
-      if [[ "${port}" == "${XHTTP_PORT}" || "${port}" == "${REALITY_PORT}" ]]         && systemctl is-active --quiet "${XRAY_SERVICE_NAME}.service" 2>/dev/null; then
-        continue
-      fi
-      if [[ "${port}" == "${ANYTLS_PORT}" ]]         && systemctl is-active --quiet "${SING_BOX_SERVICE_NAME}.service" 2>/dev/null; then
-        continue
-      fi
-      die "内部端口 ${port} 已被占用。"
-    fi
+  local -a port_specs=("HTTPS:${NGINX_HTTPS_PORT}")
+  if install_uses_https_fallback; then
+    port_specs+=("HTTPS 回落:${NGINX_HTTPS_FALLBACK_PORT}")
+  fi
+  if install_uses_anytls_relay; then
+    port_specs+=("AnyTLS relay:${ANYTLS_RELAY_PORT}")
+  fi
+  if install_uses_protocol xhttp; then
+    port_specs+=("XHTTP:$(state_port_or_default xhttp "${XHTTP_PORT}")")
+  fi
+  if install_uses_protocol reality; then
+    port_specs+=("REALITY:$(state_port_or_default reality "${REALITY_PORT}")")
+  fi
+  if install_uses_protocol anytls; then
+    port_specs+=("AnyTLS:$(state_port_or_default anytls "${ANYTLS_PORT}")")
+  fi
+
+  local spec label port
+  for spec in "${port_specs[@]}"; do
+    label="${spec%%:*}"
+    port="${spec#*:}"
+    port_is_listening "${port}" || continue
+    case "${label}" in
+      HTTPS|"HTTPS 回落"|"AnyTLS relay")
+        if systemctl is-active --quiet nginx 2>/dev/null \
+          && find "${NGINX_SITES_ENABLED}" -maxdepth 1 -name 'proxy-stack-*' -print -quit 2>/dev/null | grep -q .; then
+          continue
+        fi
+        ;;
+      XHTTP|REALITY)
+        systemctl is-active --quiet "${XRAY_SERVICE_NAME}.service" 2>/dev/null && continue
+        ;;
+      AnyTLS)
+        systemctl is-active --quiet "${SING_BOX_SERVICE_NAME}.service" 2>/dev/null && continue
+        ;;
+    esac
+    die "${label} 内部端口 ${port} 已被占用。"
   done
 }
 
@@ -1285,6 +1455,8 @@ validate_unselected_nodes() {
         symlink="${NGINX_SITES_ENABLED}/proxy-stack-${protocol}-${domain}.conf"
         [[ -f "${file}" && ( -e "${symlink}" || -L "${symlink}" ) ]] \
           || die "${protocol} 的 Nginx 站点配置不完整。默认不会修改未选协议；请单独执行 --mode ${protocol} 或传入 --repair-existing。"
+        grep -Fq 'proxy_protocol' "${file}" \
+          || die "${protocol} 的现有站点未启用 PROXY protocol。请单独执行 --mode ${protocol} 或传入 --repair-existing。"
         ;;
       anytls)
         file="${NGINX_SITES_AVAILABLE}/proxy-stack-anytls-${domain}.conf"
@@ -1485,7 +1657,7 @@ prepare_anytls_node() {
 }
 
 render_xhttp_nginx() {
-  local node domain path port file symlink listen_line http2_line
+  local node domain path port file symlink listen_line fallback_listen_line http2_line
   node="$(jq -c '.xhttp // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
@@ -1495,10 +1667,12 @@ render_xhttp_nginx() {
   file="${NGINX_SITES_AVAILABLE}/proxy-stack-xhttp-${domain}.conf"
   symlink="${NGINX_SITES_ENABLED}/proxy-stack-xhttp-${domain}.conf"
 
-  listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl;"
+  listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl proxy_protocol;"
+  fallback_listen_line="listen 127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} ssl;"
   http2_line="http2 on;"
   if ! dpkg --compare-versions "${NGINX_VER}" ge "1.25.1"; then
-    listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl http2;"
+    listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl http2 proxy_protocol;"
+    fallback_listen_line="listen 127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} ssl http2;"
     http2_line=""
   fi
 
@@ -1523,9 +1697,15 @@ server {
 
 server {
     ${listen_line}
+    ${fallback_listen_line}
     ${http2_line}
     server_name ${domain};
     server_tokens off;
+
+    set_real_ip_from 127.0.0.1;
+    set_real_ip_from ::1;
+    real_ip_header proxy_protocol;
+    real_ip_recursive on;
 
     ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
@@ -1552,7 +1732,9 @@ server {
         proxy_pass http://127.0.0.1:${port};
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
-        # stream 层会丢失真实源 IP，禁止伪造 127.0.0.1 形式的上游头部。
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Proxy-Stack-Client-IP \$remote_addr;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Connection "";
         proxy_request_buffering off;
@@ -1584,7 +1766,7 @@ NGINX_XHTTP
 }
 
 render_reality_nginx() {
-  local node domain file symlink listen_line http2_line
+  local node domain file symlink listen_line fallback_listen_line http2_line
   node="$(jq -c '.reality // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
@@ -1592,10 +1774,12 @@ render_reality_nginx() {
   file="${NGINX_SITES_AVAILABLE}/proxy-stack-reality-${domain}.conf"
   symlink="${NGINX_SITES_ENABLED}/proxy-stack-reality-${domain}.conf"
 
-  listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl;"
+  listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl proxy_protocol;"
+  fallback_listen_line="listen 127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} ssl;"
   http2_line="http2 on;"
   if ! dpkg --compare-versions "${NGINX_VER}" ge "1.25.1"; then
-    listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl http2;"
+    listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl http2 proxy_protocol;"
+    fallback_listen_line="listen 127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} ssl http2;"
     http2_line=""
   fi
 
@@ -1620,9 +1804,15 @@ server {
 
 server {
     ${listen_line}
+    ${fallback_listen_line}
     ${http2_line}
     server_name ${domain};
     server_tokens off;
+
+    set_real_ip_from 127.0.0.1;
+    set_real_ip_from ::1;
+    real_ip_header proxy_protocol;
+    real_ip_recursive on;
 
     ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
@@ -1728,7 +1918,7 @@ NGINX_ANYTLS_HTTP
 }
 
 render_default_https_site() {
-  local domain file symlink tmp listen_line http2_line
+  local domain file symlink tmp listen_line fallback_listen_line http2_line
   domain="$(jq -r '
     if .xhttp != null then .xhttp.domain
     elif .reality != null then .reality.domain
@@ -1740,10 +1930,17 @@ render_default_https_site() {
 
   file="${NGINX_SITES_AVAILABLE}/proxy-stack-default.conf"
   symlink="${NGINX_SITES_ENABLED}/proxy-stack-default.conf"
-  listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl default_server;"
+  listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl default_server proxy_protocol;"
+  fallback_listen_line=""
+  if install_uses_https_fallback; then
+    fallback_listen_line="listen 127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} ssl default_server;"
+  fi
   http2_line="http2 on;"
   if ! dpkg --compare-versions "${NGINX_VER}" ge "1.25.1"; then
-    listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl default_server http2;"
+    listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl default_server http2 proxy_protocol;"
+    if [[ -n "${fallback_listen_line}" ]]; then
+      fallback_listen_line="listen 127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} ssl default_server http2;"
+    fi
     http2_line=""
   fi
 
@@ -1751,9 +1948,15 @@ render_default_https_site() {
   cat >"${tmp}" <<NGINX_DEFAULT
 server {
     ${listen_line}
+    ${fallback_listen_line}
     ${http2_line}
     server_name _;
     server_tokens off;
+
+    set_real_ip_from 127.0.0.1;
+    set_real_ip_from ::1;
+    real_ip_header proxy_protocol;
+    real_ip_recursive on;
 
     ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
@@ -2071,7 +2274,7 @@ deploy_state_nodes() {
 
 build_xray_config_json() {
   local state_file="$1"
-  jq -n --slurpfile state "${state_file}" --arg https_port "${NGINX_HTTPS_PORT}" --arg min_client_ver "${REALITY_MIN_CLIENT_VER}" '
+  jq -n --slurpfile state "${state_file}" --arg fallback_port "${NGINX_HTTPS_FALLBACK_PORT}" --arg min_client_ver "${REALITY_MIN_CLIENT_VER}" '
     ($state[0]) as $s |
     {
       log: {loglevel: "warning"},
@@ -2088,6 +2291,9 @@ build_xray_config_json() {
           streamSettings: {
             network: "xhttp",
             security: "none",
+            sockopt: {
+              trustedXForwardedFor: ["X-Proxy-Stack-Client-IP"]
+            },
             xhttpSettings: {
               path: .path,
               mode: "packet-up"
@@ -2106,8 +2312,11 @@ build_xray_config_json() {
           streamSettings: {
             network: "tcp",
             security: "reality",
+            sockopt: {
+              acceptProxyProtocol: true
+            },
             realitySettings: {
-              dest: ("127.0.0.1:" + $https_port),
+              dest: ("127.0.0.1:" + $fallback_port),
               serverNames: [.domain],
               privateKey: .private_key,
               minClientVer: $min_client_ver,
@@ -2202,10 +2411,18 @@ render_stream_config() {
     validate_port "${anytls_port}" || die "AnyTLS 状态中的端口不合法。"
   fi
 
+  install -d -m 0755 "$(dirname "${STREAM_LOG}")"
+  if [[ ! -e "${STREAM_LOG}" ]]; then
+    install -m 0640 /dev/null "${STREAM_LOG}"
+  fi
   install -d -m 0755 "${NGINX_STREAM_DIR}"
   tmp="$(mktemp "${NGINX_STREAM_DIR}/.stream.XXXXXX")"
   {
     printf 'stream {\n'
+    printf "    log_format proxy_stack '\$remote_addr - [\$time_local] sni=\$ssl_preread_server_name upstream=\$tls_backend status=\$status sent=\$bytes_sent received=\$bytes_received duration=\$session_time';\n"
+    if [[ "${STREAM_CONN_LIMIT}" != "0" ]]; then
+      printf "    limit_conn_zone \$binary_remote_addr zone=proxy_stack_per_ip:10m;\n"
+    fi
     printf "    map \$ssl_preread_server_name \$tls_backend {\n"
     if [[ -n "${xhttp_domain}" ]]; then
       printf '        %s 127.0.0.1:%s;\n' "${xhttp_domain}" "${NGINX_HTTPS_PORT}"
@@ -2214,7 +2431,7 @@ render_stream_config() {
       printf '        %s 127.0.0.1:%s;\n' "${reality_domain}" "${reality_port}"
     fi
     if [[ -n "${anytls_domain}" ]]; then
-      printf '        %s 127.0.0.1:%s;\n' "${anytls_domain}" "${anytls_port}"
+      printf '        %s 127.0.0.1:%s;\n' "${anytls_domain}" "${ANYTLS_RELAY_PORT}"
     fi
     cat <<STREAM_REST
         default 127.0.0.1:${NGINX_HTTPS_PORT};
@@ -2225,10 +2442,34 @@ render_stream_config() {
         listen [::]:443;
 
         ssl_preread on;
+        proxy_protocol on;
         proxy_connect_timeout 5s;
         proxy_timeout 1h;
+        proxy_socket_keepalive on;
         proxy_pass \$tls_backend;
+        access_log ${STREAM_LOG} proxy_stack;
+STREAM_REST
+    if [[ "${STREAM_CONN_LIMIT}" != "0" ]]; then
+      printf '        limit_conn proxy_stack_per_ip %s;\n' "${STREAM_CONN_LIMIT}"
+    fi
+    cat <<STREAM_REST
     }
+STREAM_REST
+    if [[ -n "${anytls_domain}" ]]; then
+      cat <<STREAM_ANYTLS
+
+    # sing-box 1.13+ 已移除入站 PROXY protocol 支持。该 relay 消费公网入口
+    # 发来的 PROXY 头，再将原始 TLS 流转发给 AnyTLS；真实 IP 保留在入口日志中。
+    server {
+        listen 127.0.0.1:${ANYTLS_RELAY_PORT} proxy_protocol;
+        proxy_connect_timeout 5s;
+        proxy_timeout 1h;
+        proxy_socket_keepalive on;
+        proxy_pass 127.0.0.1:${anytls_port};
+    }
+STREAM_ANYTLS
+    fi
+    cat <<STREAM_REST
 }
 STREAM_REST
   } >"${tmp}"
@@ -2677,7 +2918,8 @@ doctor_https_fallback() {
 
 show_doctor() {
   require_root
-  local tmpdir domain
+  local tmpdir domain state_https_port state_fallback_port state_relay_port
+  local state_xhttp_port state_reality_port state_anytls_port
   tmpdir="$(mktemp -d)"
   DOCTOR_FAILED=0
   DOCTOR_WARNED=0
@@ -2694,6 +2936,18 @@ show_doctor() {
     doctor_fail "状态文件损坏：${STATE_FILE}"
   else
     doctor_ok "状态文件有效：${STATE_FILE}"
+    state_https_port="$(jq -r '.https_port // empty' "${STATE_FILE}")"
+    state_fallback_port="$(jq -r '.https_fallback_port // empty' "${STATE_FILE}")"
+    state_relay_port="$(jq -r '.anytls_relay_port // empty' "${STATE_FILE}")"
+    state_xhttp_port="$(jq -r '.xhttp.port // empty' "${STATE_FILE}")"
+    state_reality_port="$(jq -r '.reality.port // empty' "${STATE_FILE}")"
+    state_anytls_port="$(jq -r '.anytls.port // empty' "${STATE_FILE}")"
+    state_https_port="${state_https_port:-${NGINX_HTTPS_PORT}}"
+    state_fallback_port="${state_fallback_port:-${NGINX_HTTPS_FALLBACK_PORT}}"
+    state_relay_port="${state_relay_port:-${ANYTLS_RELAY_PORT}}"
+    state_xhttp_port="${state_xhttp_port:-${XHTTP_PORT}}"
+    state_reality_port="${state_reality_port:-${REALITY_PORT}}"
+    state_anytls_port="${state_anytls_port:-${ANYTLS_PORT}}"
   fi
 
   if [[ "${DOCTOR_FAILED}" -eq 0 ]]; then
@@ -2747,32 +3001,58 @@ show_doctor() {
       fi
     done
     if jq -e '.xhttp != null or .reality != null or .anytls != null' "${STATE_FILE}" >/dev/null; then
-      if port_is_listening "${NGINX_HTTPS_PORT}"; then
-        doctor_ok "默认 HTTPS 伪装站端口监听正常：${NGINX_HTTPS_PORT}"
+      if port_is_listening "${state_https_port}"; then
+        doctor_ok "默认 HTTPS 伪装站端口监听正常：${state_https_port}"
       else
-        doctor_fail "默认 HTTPS 伪装站端口未监听：${NGINX_HTTPS_PORT}"
+        doctor_fail "默认 HTTPS 伪装站端口未监听：${state_https_port}"
       fi
     fi
-    if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
-      if port_is_listening "${XHTTP_PORT}"; then
-        doctor_ok "XHTTP 内部端口监听正常：${XHTTP_PORT}"
+    if jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null; then
+      if port_is_listening "${state_fallback_port}"; then
+        doctor_ok "HTTPS 回落后端端口监听正常：${state_fallback_port}"
       else
-        doctor_fail "XHTTP 内部端口未监听：${XHTTP_PORT}"
-      fi
-    fi
-    if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
-      if port_is_listening "${REALITY_PORT}"; then
-        doctor_ok "REALITY 内部端口监听正常：${REALITY_PORT}"
-      else
-        doctor_fail "REALITY 内部端口未监听：${REALITY_PORT}"
+        doctor_fail "HTTPS 回落后端端口未监听：${state_fallback_port}"
       fi
     fi
     if jq -e '.anytls != null' "${STATE_FILE}" >/dev/null; then
-      if port_is_listening "${ANYTLS_PORT}"; then
-        doctor_ok "AnyTLS 内部端口监听正常：${ANYTLS_PORT}"
+      if port_is_listening "${state_relay_port}"; then
+        doctor_ok "AnyTLS PROXY relay 端口监听正常：${state_relay_port}"
       else
-        doctor_fail "AnyTLS 内部端口未监听：${ANYTLS_PORT}"
+        doctor_fail "AnyTLS PROXY relay 端口未监听：${state_relay_port}"
       fi
+    fi
+    if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
+      if port_is_listening "${state_xhttp_port}"; then
+        doctor_ok "XHTTP 内部端口监听正常：${state_xhttp_port}"
+      else
+        doctor_fail "XHTTP 内部端口未监听：${state_xhttp_port}"
+      fi
+    fi
+    if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
+      if port_is_listening "${state_reality_port}"; then
+        doctor_ok "REALITY 内部端口监听正常：${state_reality_port}"
+      else
+        doctor_fail "REALITY 内部端口未监听：${state_reality_port}"
+      fi
+    fi
+    if jq -e '.anytls != null' "${STATE_FILE}" >/dev/null; then
+      if port_is_listening "${state_anytls_port}"; then
+        doctor_ok "AnyTLS 内部端口监听正常：${state_anytls_port}"
+      else
+        doctor_fail "AnyTLS 内部端口未监听：${state_anytls_port}"
+      fi
+    fi
+
+    if grep -Fq 'proxy_protocol on;' "${NGINX_STREAM_FILE}" 2>/dev/null; then
+      doctor_ok "公网 443 已启用 PROXY protocol"
+    else
+      doctor_fail "公网 443 未启用 PROXY protocol"
+    fi
+    if grep -Fq 'trustedXForwardedFor' "${XRAY_CONFIG}" 2>/dev/null \
+      || grep -Fq 'acceptProxyProtocol' "${XRAY_CONFIG}" 2>/dev/null; then
+      doctor_ok "Xray 已启用真实客户端 IP 传递"
+    elif jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null; then
+      doctor_fail "Xray 未启用真实客户端 IP 传递"
     fi
 
     while IFS=$'\t' read -r protocol domain; do
@@ -2867,7 +3147,13 @@ show_status() {
   echo
   echo "================ 监听端口 ================"
   if command -v ss >/dev/null 2>&1; then
-    ss -lntp | awk 'NR == 1 || /:(80|443|8443|8444|8445|10880)[[:space:]]/'
+    local -a ports=(80 443)
+    local port port_regex
+    while IFS= read -r port; do
+      [[ -n "${port}" ]] && ports+=("${port}")
+    done < <(jq -r '[.https_port, .https_fallback_port, .anytls_relay_port, .xhttp.port, .reality.port, .anytls.port][] | select(. != null) | tostring' "${STATE_FILE}")
+    port_regex="$(printf '%s\n' "${ports[@]}" | sort -u | paste -sd '|' -)"
+    ss -lntp | awk -v ports="${port_regex}" 'NR == 1 || $4 ~ ":(" ports ")$"'
   fi
 
   echo
@@ -2906,11 +3192,14 @@ print_install_summary() {
   echo "公网监听:        Nginx stream :443"
   if [[ -n "${xhttp_domain}${reality_domain}" ]]; then
     echo "内部 HTTPS:      127.0.0.1:${NGINX_HTTPS_PORT}"
+    echo "HTTPS 回落:      127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT}"
     echo "Xray 服务:       ${XRAY_SERVICE_NAME}.service"
   fi
   if [[ -n "${anytls_domain}" ]]; then
+    echo "AnyTLS relay:    127.0.0.1:${ANYTLS_RELAY_PORT}"
     echo "AnyTLS 服务:     ${SING_BOX_SERVICE_NAME}.service"
   fi
+  echo "真实 IP 日志:    ${STREAM_LOG}"
   echo "配置备份:        ${BACKUP_DIR}"
   echo "防火墙放行:      SSH、80/TCP、443/TCP"
   echo
@@ -2959,7 +3248,6 @@ main() {
   trap watch_install_exit EXIT
   require_debian_like
   validate_flags
-  validate_ports
 
   if [[ "${ACTION}" == "interactive" ]]; then
     INTERACTIVE=1
@@ -2982,11 +3270,12 @@ main() {
       die "--mode 只能是 all、xhttp、reality 或 anytls。"
       ;;
   esac
+  validate_ports
 
   preflight_environment
   install_dependencies
-  check_port_availability
   init_state
+  check_port_availability
   create_backup
   INSTALL_TX_ACTIVE=1
   resolve_domains
