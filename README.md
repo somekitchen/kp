@@ -16,57 +16,58 @@ Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI �
 - 公网 80/TCP、443/TCP
 - 全新服务器或未占用 80/443 的服务器
 
-## 快速开始
+## 一键安装
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/somekitchen/kp/main/install.sh | sudo bash
+```
+
+安装后使用 `kl`：
+
+```bash
+sudo kl install
+sudo kl uninstall
+```
+
+`kl install` 默认安装全部协议，`kl uninstall` 默认卸载全部协议。
+
+也可以从源码目录安装：
 
 ```bash
 git clone https://github.com/somekitchen/kp.git
 cd kp
-sudo bash scripts/deploy-nginx-proxy-stack.sh
+sudo bash install.sh
 ```
 
 非交互部署全部协议：
 
 ```bash
-sudo bash scripts/deploy-nginx-proxy-stack.sh install --mode all \
+sudo kl install \
   --xhttp-domain xhttp.example.com \
   --reality-domain reality.example.com \
   --anytls-domain anytls.example.com \
   --email you@example.com
 ```
 
-首次执行 install 会自动安装快捷命令：
-
-```bash
-sudo proxy-stack status
-sudo proxy-stack doctor
-sudo proxy-stack nodes
-```
-
-也可以单独安装或更新快捷命令：
-
-```bash
-sudo bash scripts/deploy-nginx-proxy-stack.sh install-cli
-```
-
 ## 常用命令
 
 ```bash
-sudo proxy-stack status
-sudo proxy-stack nodes
-sudo proxy-stack doctor
-sudo proxy-stack export --format clash
-sudo proxy-stack export --format surge --output ./surge-nodes.conf
-sudo proxy-stack export --format uri
-sudo proxy-stack export --format json --output ./nodes.json
+sudo kl status
+sudo kl nodes
+sudo kl doctor
+sudo kl export --format clash
+sudo kl export --format surge --output ./surge-nodes.conf
+sudo kl export --format uri
+sudo kl export --format json --output ./nodes.json
 ```
 
 ## 安装模式
 
 ```bash
-sudo proxy-stack install --mode xhttp --xhttp-domain xhttp.example.com
-sudo proxy-stack install --mode reality --reality-domain reality.example.com
-sudo proxy-stack install --mode anytls --anytls-domain anytls.example.com
-sudo proxy-stack install --mode all
+sudo kl install --mode xhttp --xhttp-domain xhttp.example.com
+sudo kl install --mode reality --reality-domain reality.example.com
+sudo kl install --mode anytls --anytls-domain anytls.example.com
+sudo kl install --mode all
 ```
 
 默认只处理本次 `--mode` 对应协议。已有 XHTTP 密钥默认复用，只有显式传入 `--rotate-xhttp-key` 才会轮换。
@@ -74,15 +75,15 @@ sudo proxy-stack install --mode all
 需要同时重检并修复其它已安装协议时：
 
 ```bash
-sudo proxy-stack install --mode xhttp --repair-existing
+sudo kl install --mode xhttp --repair-existing
 ```
 
 ## 卸载
 
 ```bash
-sudo bash scripts/uninstall-nginx-xhttp-reality.sh
-sudo bash scripts/uninstall-nginx-xhttp-reality.sh --mode xhttp --yes
-sudo bash scripts/uninstall-nginx-xhttp-reality.sh --mode all --yes
+sudo kl uninstall
+sudo kl uninstall --yes
+sudo kl uninstall --mode xhttp --yes
 ```
 
 ## 配置与状态
@@ -90,8 +91,8 @@ sudo bash scripts/uninstall-nginx-xhttp-reality.sh --mode all --yes
 - 状态文件：`/etc/nginx-proxy-stack/state.json`
 - 客户端配置：`/root/proxy-stack-clients`
 - 部署备份：`/etc/nginx-proxy-stack/backups`
-- 快捷命令：`/usr/local/bin/proxy-stack`
-- 已安装脚本：`/usr/local/lib/proxy-stack`
+- 快捷命令：`/usr/local/bin/kl`
+- 已安装脚本：`/usr/local/lib/kp`
 
 状态文件和客户端配置包含敏感凭据，权限仅允许 root 读取。
 

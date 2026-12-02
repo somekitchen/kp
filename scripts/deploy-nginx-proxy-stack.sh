@@ -2971,6 +2971,8 @@ main() {
     else
       die "非交互运行必须提供 --mode all|xhttp|reality|anytls。"
     fi
+  elif [[ "${ACTION}" == "install" && -t 0 ]]; then
+    INTERACTIVE=1
   fi
 
   case "${MODE}" in
