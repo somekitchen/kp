@@ -1,0 +1,3081 @@
+#!/usr/bin/env bash
+# 兼容用 sh 启动，脚本主体依赖 Bash。
+if [ -z "${BASH_VERSION:-}" ]; then
+  exec bash "$0" "$@"
+fi
+set -Eeuo pipefail
+umask 077
+
+# 在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY 和 AnyTLS。
+# 公网 443 由 Nginx stream 按 SNI 分流，本机 Nginx HTTPS 监听 8443。
+# AnyTLS 由 sing-box 在 127.0.0.1:8445 终止 TLS。
+#
+# XHTTP 可选开启 VLESS Encryption（ML-KEM-768 + X25519，抗量子/前向安全），
+# 默认关闭；参数由 `xray vlessenc` 生成并写入状态文件。
+# 注意：sing-box 内核不支持 VLESS Encryption，开启后该节点只能在
+# Xray 内核客户端与 mihomo >= 1.19.13 上使用。
+#
+# 用法：
+#   sudo bash deploy-nginx-proxy-stack.sh
+#   sudo bash deploy-nginx-proxy-stack.sh install --mode all \
+#     --xhttp-domain xhttp.example.com \
+#     --reality-domain reality.example.com \
+#     --email you@example.com
+#   sudo bash deploy-nginx-proxy-stack.sh install --mode xhttp \
+#     --xhttp-domain xhttp.example.com
+#   sudo bash deploy-nginx-proxy-stack.sh install --mode reality \
+#     --reality-domain reality.example.com
+#   sudo bash deploy-nginx-proxy-stack.sh status
+#   sudo bash deploy-nginx-proxy-stack.sh nodes
+#
+# 适用：全新的 Debian/Ubuntu 专用服务器，80/443 未承载其它站点。
+
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+STATE_DIR="/etc/nginx-proxy-stack"
+STATE_FILE="${STATE_DIR}/state.json"
+BACKUP_ROOT="${STATE_DIR}/backups"
+NGINX_CONF="${NGINX_CONF:-/etc/nginx/nginx.conf}"
+NGINX_SITES_AVAILABLE="${NGINX_SITES_AVAILABLE:-/etc/nginx/sites-available}"
+NGINX_SITES_ENABLED="${NGINX_SITES_ENABLED:-/etc/nginx/sites-enabled}"
+NGINX_STREAM_DIR="${NGINX_STREAM_DIR:-/etc/nginx/proxy-stack}"
+NGINX_STREAM_FILE="${NGINX_STREAM_FILE:-${NGINX_STREAM_DIR}/stream.conf}"
+NGINX_HTTP_SITE="${NGINX_SITES_AVAILABLE}/proxy-stack-http"
+XRAY_CONFIG="/usr/local/etc/xray/proxy-stack.json"
+XRAY_SERVICE_NAME="xray-proxy-stack"
+XRAY_SERVICE_FILE="/etc/systemd/system/${XRAY_SERVICE_NAME}.service"
+XRAY_USER="xray-proxy"
+SING_BOX_CONFIG_DIR="${SING_BOX_CONFIG_DIR:-/usr/local/etc/sing-box}"
+SING_BOX_CONFIG="${SING_BOX_CONFIG:-${SING_BOX_CONFIG_DIR}/anytls.json}"
+SING_BOX_SERVICE_NAME="sing-box-anytls"
+SING_BOX_SERVICE_FILE="/etc/systemd/system/${SING_BOX_SERVICE_NAME}.service"
+SING_BOX_SERVICE_DROPIN_DIR="${SING_BOX_SERVICE_FILE}.d"
+SING_BOX_USER="sing-box-anytls"
+SING_BOX_BIN="/usr/local/bin/sing-box"
+SING_BOX_CERT_DIR="${SING_BOX_CERT_DIR:-/etc/sing-box/anytls}"
+SING_BOX_CERT_FILE="${SING_BOX_CERT_DIR}/fullchain.pem"
+SING_BOX_KEY_FILE="${SING_BOX_CERT_DIR}/privkey.pem"
+CLIENT_DIR="/root/proxy-stack-clients"
+WEB_ROOT="${WEB_ROOT:-/var/www}"
+ACME_ROOT="${ACME_ROOT:-${WEB_ROOT}/certbot}"
+CERT_HOOK="/etc/letsencrypt/renewal-hooks/deploy/10-proxy-stack-reload-nginx.sh"
+CLI_NAME="${CLI_NAME:-proxy-stack}"
+CLI_INSTALL_DIR="${CLI_INSTALL_DIR:-/usr/local/lib/proxy-stack}"
+CLI_BIN="${CLI_BIN:-/usr/local/bin/${CLI_NAME}}"
+
+NGINX_HTTPS_PORT="${NGINX_HTTPS_PORT:-8443}"
+NGINX_VER=""
+XHTTP_PORT_EXPLICIT=0
+[[ -n "${XHTTP_PORT:-}" ]] && XHTTP_PORT_EXPLICIT=1
+XHTTP_PORT="${XHTTP_PORT:-10880}"
+REALITY_PORT_EXPLICIT=0
+[[ -n "${REALITY_PORT:-}" ]] && REALITY_PORT_EXPLICIT=1
+REALITY_PORT="${REALITY_PORT:-8444}"
+ANYTLS_PORT_EXPLICIT=0
+[[ -n "${ANYTLS_PORT:-}" ]] && ANYTLS_PORT_EXPLICIT=1
+ANYTLS_PORT="${ANYTLS_PORT:-8445}"
+CERT_EMAIL="${CERT_EMAIL:-}"
+CERT_MIN_VALID_DAYS="${CERT_MIN_VALID_DAYS:-7}"
+FORCE_CERT_REISSUE="${FORCE_CERT_REISSUE:-0}"
+FORCE_SITE_REWRITE="${FORCE_SITE_REWRITE:-0}"
+FORCE_XRAY_INSTALL="${FORCE_XRAY_INSTALL:-0}"
+SKIP_CERT_DRY_RUN="${SKIP_CERT_DRY_RUN:-0}"
+XHTTP_DOMAIN="${XHTTP_DOMAIN:-}"
+REALITY_DOMAIN="${REALITY_DOMAIN:-}"
+ANYTLS_DOMAIN="${ANYTLS_DOMAIN:-}"
+XHTTP_UUID="${XHTTP_UUID:-}"
+XHTTP_PATH="${XHTTP_PATH:-}"
+XHTTP_VLESS_ENCRYPTION="${XHTTP_VLESS_ENCRYPTION:-}"
+XHTTP_VLESS_AUTH_EXPLICIT=0
+[[ -n "${XHTTP_VLESS_AUTH:-}" ]] && XHTTP_VLESS_AUTH_EXPLICIT=1
+XHTTP_VLESS_AUTH="${XHTTP_VLESS_AUTH:-mlkem}"
+FORCE_XHTTP_KEY_ROTATION="${FORCE_XHTTP_KEY_ROTATION:-0}"
+XHTTP_ENCRYPTION="${XHTTP_ENCRYPTION:-}"
+XHTTP_DECRYPTION="${XHTTP_DECRYPTION:-}"
+ANYTLS_PASSWORD="${ANYTLS_PASSWORD:-}"
+XRAY_VERSION="${XRAY_VERSION:-v26.11.9}"
+SING_BOX_VERSION="${SING_BOX_VERSION:-v1.14.6}"
+FORCE_SING_BOX_INSTALL="${FORCE_SING_BOX_INSTALL:-0}"
+REPAIR_EXISTING="${REPAIR_EXISTING:-0}"
+INSTALL_CLI="${INSTALL_CLI:-1}"
+BACKUP_KEEP="${BACKUP_KEEP:-10}"
+CERT_DRY_RUN_TIMEOUT="${CERT_DRY_RUN_TIMEOUT:-180}"
+CERT_DRY_RUN_STRICT="${CERT_DRY_RUN_STRICT:-0}"
+REALITY_MIN_CLIENT_VER="${REALITY_MIN_CLIENT_VER:-1.8.2}"
+
+ACTION=""
+MODE="${MODE:-}"
+EXPORT_FORMAT="${EXPORT_FORMAT:-clash}"
+EXPORT_OUTPUT="${EXPORT_OUTPUT:--}"
+INTERACTIVE=0
+BACKUP_DIR=""
+TMP_RUNTIME=""
+NEW_STATE_FILE=""
+NEW_CERT_COUNT=0
+INSTALL_TX_ACTIVE=0
+INSTALL_COMMITTED=0
+
+info() {
+  printf '==> %s\n' "$*"
+}
+
+warn() {
+  printf '警告：%s\n' "$*" >&2
+}
+
+die() {
+  printf '错误：%s\n' "$*" >&2
+  exit 1
+}
+
+# shellcheck source=lib/static-site.sh
+source "${SCRIPT_DIR}/lib/static-site.sh"
+
+usage() {
+  cat <<'USAGE'
+在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY 和 AnyTLS。
+三种协议使用不同域名和独立证书，并通过 Nginx stream 按 SNI 共用公网 443。
+AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落。
+
+交互安装：
+  sudo bash deploy-nginx-proxy-stack.sh
+
+非交互安装：
+  sudo bash deploy-nginx-proxy-stack.sh install --mode all \
+    --xhttp-domain x.http.example.com \
+    --reality-domain r.example.com \
+    --anytls-domain a.example.com \
+    --email you@example.com
+
+  sudo bash deploy-nginx-proxy-stack.sh install --mode xhttp \
+    --xhttp-domain x.http.example.com
+
+  sudo bash deploy-nginx-proxy-stack.sh install --mode reality \
+    --reality-domain r.example.com
+
+  sudo bash deploy-nginx-proxy-stack.sh install --mode anytls \
+    --anytls-domain a.example.com
+
+查看健康状态：
+  sudo bash deploy-nginx-proxy-stack.sh status
+
+查看全部节点信息：
+  sudo bash deploy-nginx-proxy-stack.sh nodes
+  sudo bash deploy-nginx-proxy-stack.sh info
+
+安装快捷命令：
+  sudo bash deploy-nginx-proxy-stack.sh install-cli
+  安装后可直接使用：sudo proxy-stack status
+
+健康检查：
+  sudo proxy-stack doctor
+
+导出客户端配置：
+  sudo bash deploy-nginx-proxy-stack.sh export --format clash
+  sudo bash deploy-nginx-proxy-stack.sh export --format surge --output ./surge-nodes.conf
+  sudo bash deploy-nginx-proxy-stack.sh export --format uri
+  sudo bash deploy-nginx-proxy-stack.sh export --format json --output ./nodes.json
+
+参数：
+  --format clash|surge|uri|json
+  --output FILE|-（- 表示输出到终端）
+  --mode all|xhttp|reality|anytls
+  --xhttp-domain DOMAIN
+  --reality-domain DOMAIN
+  --anytls-domain DOMAIN
+  --email EMAIL
+  --xhttp-uuid UUID
+  --xhttp-path PATH
+  --xhttp-port PORT
+ --xhttp-vless-encryption 0|1
+  为 XHTTP 节点开启 VLESS Encryption，默认 0（关闭）
+ --xhttp-vless-auth mlkem|x25519
+  VLESS Encryption 的身份认证方式，默认 mlkem（抗量子）
+  --rotate-xhttp-key
+  显式轮换已有 XHTTP 节点的 VLESS Encryption 密钥
+  --reality-port PORT
+  --anytls-port PORT
+  --https-port PORT
+  --repair-existing
+  额外重检并修复 state 中已有的其它协议；默认只处理本次 --mode
+  --repair-all
+  --repair-existing 的别名
+  --no-install-cli
+  部署完成后不安装或更新 proxy-stack 快捷命令
+  --help
+
+可选环境变量：
+  CERT_EMAIL
+  CERT_MIN_VALID_DAYS=7
+  FORCE_CERT_REISSUE=0|1
+  FORCE_SITE_REWRITE=0|1
+  FORCE_XRAY_INSTALL=0|1
+  FORCE_SING_BOX_INSTALL=0|1
+  REPAIR_EXISTING=0|1
+  INSTALL_CLI=0|1
+  FORCE_XHTTP_KEY_ROTATION=0|1
+  BACKUP_KEEP=10
+  SKIP_CERT_DRY_RUN=0|1
+  CERT_DRY_RUN_TIMEOUT=180
+  CERT_DRY_RUN_STRICT=0|1（dry-run 失败时是否让安装返回失败）
+  XRAY_VERSION=v26.11.9
+  SING_BOX_VERSION=v1.14.6
+  WEB_ROOT=/var/www
+  ANYTLS_PASSWORD
+  REALITY_MIN_CLIENT_VER=1.8.2
+  XHTTP_VLESS_ENCRYPTION=0|1（留空时交互安装会询问）
+  XHTTP_VLESS_AUTH=mlkem|x25519
+  XHTTP_ENCRYPTION=enc XHTTP_DECRYPTION=dec
+  （手工指定 VLESS Encryption 参数，需成对提供；留空则由 xray vlessenc 生成）
+
+再次执行 install 可补齐尚未安装的协议。已有节点的 UUID、路径、REALITY
+密钥、AnyTLS 密码、证书和静态站会复用。默认只检查和处理本次 --mode 对应
+协议；其它已安装协议只做只读完整性校验，不会触发证书检查或重签。需要同时
+修复所有已有协议时显式传入 --repair-existing。
+USAGE
+}
+
+require_root() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    die "请以 root 运行：sudo bash ${SCRIPT_PATH}"
+  fi
+}
+
+require_debian_like() {
+  command -v apt-get >/dev/null 2>&1 || die "当前脚本只支持 Debian/Ubuntu。"
+  command -v systemctl >/dev/null 2>&1 || die "当前系统没有 systemd。"
+}
+
+validate_domain() {
+  local domain="$1"
+  [[ ${#domain} -le 253 ]] || return 1
+  [[ "${domain}" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]]
+}
+
+normalize_xhttp_path() {
+  local path="$1"
+  [[ "${path}" != *"?"* && "${path}" != *"#"* ]] || return 1
+  [[ "${path}" == /* ]] || path="/${path}"
+  [[ "${path}" == */ ]] || path="${path}/"
+  [[ "${path}" =~ ^/[A-Za-z0-9._~/-]+/$ ]] || return 1
+  [[ "${path}" != *"//"* ]] || return 1
+  [[ "${path}" != "/" ]] || return 1
+  printf '%s' "${path}"
+}
+
+validate_uuid() {
+  [[ "$1" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[1-5][0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$ ]]
+}
+
+validate_port() {
+  local port="$1"
+  [[ "${port}" =~ ^[0-9]+$ ]] || return 1
+  ((port >= 1024 && port <= 65535))
+}
+
+validate_ports() {
+  validate_port "${NGINX_HTTPS_PORT}" || die "HTTPS 内部端口不合法：${NGINX_HTTPS_PORT}"
+  validate_port "${XHTTP_PORT}" || die "XHTTP 端口不合法：${XHTTP_PORT}"
+  validate_port "${REALITY_PORT}" || die "REALITY 端口不合法：${REALITY_PORT}"
+  validate_port "${ANYTLS_PORT}" || die "AnyTLS 端口不合法：${ANYTLS_PORT}"
+  [[ "${NGINX_HTTPS_PORT}" != "${XHTTP_PORT}" ]] || die "HTTPS 内部端口和 XHTTP 端口不能相同。"
+  [[ "${NGINX_HTTPS_PORT}" != "${REALITY_PORT}" ]] || die "HTTPS 内部端口和 REALITY 端口不能相同。"
+  [[ "${NGINX_HTTPS_PORT}" != "${ANYTLS_PORT}" ]] || die "HTTPS 内部端口和 AnyTLS 端口不能相同。"
+  [[ "${XHTTP_PORT}" != "${REALITY_PORT}" ]] || die "XHTTP 端口和 REALITY 端口不能相同。"
+  [[ "${XHTTP_PORT}" != "${ANYTLS_PORT}" ]] || die "XHTTP 端口和 AnyTLS 端口不能相同。"
+  [[ "${REALITY_PORT}" != "${ANYTLS_PORT}" ]] || die "REALITY 端口和 AnyTLS 端口不能相同。"
+}
+
+validate_flags() {
+  [[ "${CERT_MIN_VALID_DAYS}" =~ ^[0-9]+$ ]] || die "CERT_MIN_VALID_DAYS 必须是非负整数。"
+  [[ "${FORCE_CERT_REISSUE}" == "0" || "${FORCE_CERT_REISSUE}" == "1" ]] || die "FORCE_CERT_REISSUE 只能是 0 或 1。"
+  [[ "${FORCE_SITE_REWRITE}" == "0" || "${FORCE_SITE_REWRITE}" == "1" ]] || die "FORCE_SITE_REWRITE 只能是 0 或 1。"
+  [[ "${FORCE_XRAY_INSTALL}" == "0" || "${FORCE_XRAY_INSTALL}" == "1" ]] || die "FORCE_XRAY_INSTALL 只能是 0 或 1。"
+  [[ "${FORCE_SING_BOX_INSTALL}" == "0" || "${FORCE_SING_BOX_INSTALL}" == "1" ]] || die "FORCE_SING_BOX_INSTALL 只能是 0 或 1。"
+  [[ "${REPAIR_EXISTING}" == "0" || "${REPAIR_EXISTING}" == "1" ]] || die "REPAIR_EXISTING 只能是 0 或 1。"
+  [[ "${INSTALL_CLI}" == "0" || "${INSTALL_CLI}" == "1" ]] || die "INSTALL_CLI 只能是 0 或 1。"
+  [[ "${FORCE_XHTTP_KEY_ROTATION}" == "0" || "${FORCE_XHTTP_KEY_ROTATION}" == "1" ]] || die "FORCE_XHTTP_KEY_ROTATION 只能是 0 或 1。"
+  [[ "${BACKUP_KEEP}" =~ ^[1-9][0-9]*$ ]] || die "BACKUP_KEEP 必须是正整数。"
+  [[ "${SKIP_CERT_DRY_RUN}" == "0" || "${SKIP_CERT_DRY_RUN}" == "1" ]] || die "SKIP_CERT_DRY_RUN 只能是 0 或 1。"
+  [[ "${CERT_DRY_RUN_TIMEOUT}" =~ ^[1-9][0-9]*$ ]] || die "CERT_DRY_RUN_TIMEOUT 必须是正整数。"
+  [[ "${CERT_DRY_RUN_STRICT}" == "0" || "${CERT_DRY_RUN_STRICT}" == "1" ]] || die "CERT_DRY_RUN_STRICT 只能是 0 或 1。"
+  [[ "${WEB_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "WEB_ROOT 路径格式不合法：${WEB_ROOT}"
+  [[ "${REALITY_MIN_CLIENT_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "REALITY_MIN_CLIENT_VER 必须是 x.y.z 格式。"
+  [[ -z "${XHTTP_VLESS_ENCRYPTION}" || "${XHTTP_VLESS_ENCRYPTION}" == "0" || "${XHTTP_VLESS_ENCRYPTION}" == "1" ]] \
+    || die "XHTTP_VLESS_ENCRYPTION 只能是 0 或 1。"
+  [[ "${XHTTP_VLESS_AUTH}" == "mlkem" || "${XHTTP_VLESS_AUTH}" == "x25519" ]] \
+    || die "XHTTP_VLESS_AUTH 只能是 mlkem 或 x25519。"
+  if [[ -n "${XHTTP_ENCRYPTION}" || -n "${XHTTP_DECRYPTION}" ]]; then
+    if [[ -z "${XHTTP_ENCRYPTION}" || -z "${XHTTP_DECRYPTION}" ]]; then
+      die "XHTTP_ENCRYPTION 与 XHTTP_DECRYPTION 必须成对提供。"
+    fi
+    [[ "${XHTTP_VLESS_ENCRYPTION}" == "1" ]] \
+      || die "提供 XHTTP_ENCRYPTION/XHTTP_DECRYPTION 时需要同时开启 VLESS Encryption。"
+  fi
+  if [[ -n "${XHTTP_DECRYPTION}" ]]; then
+    [[ "${XHTTP_DECRYPTION}" =~ ^mlkem768x25519plus\. ]] \
+      || die "XHTTP_DECRYPTION 必须是 mlkem768x25519plus 开头的服务端参数。"
+  fi
+  if [[ -n "${XHTTP_ENCRYPTION}" ]]; then
+    [[ "${XHTTP_ENCRYPTION}" =~ ^mlkem768x25519plus\. ]] \
+      || die "XHTTP_ENCRYPTION 必须是 mlkem768x25519plus 开头的客户端参数。"
+  fi
+  [[ "${XRAY_VERSION}" == "latest" || "${XRAY_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "XRAY_VERSION 必须是 latest 或 x.y.z / vx.y.z。"
+  [[ "${SING_BOX_VERSION}" == "latest" || "${SING_BOX_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "SING_BOX_VERSION 必须是 latest 或 x.y.z / vx.y.z。"
+}
+
+parse_args() {
+  if (($# == 0)); then
+    ACTION="interactive"
+    return
+  fi
+
+  case "$1" in
+    -h|--help|help)
+      usage
+      exit 0
+      ;;
+    install|status|nodes|info|doctor|export|install-cli)
+      ACTION="$1"
+      shift
+      ;;
+    -*)
+      ACTION="install"
+      ;;
+    *)
+      usage >&2
+      die "未知命令：$1"
+      ;;
+  esac
+
+  while (($#)); do
+    case "$1" in
+      --mode)
+        (($# >= 2)) || die "--mode 缺少参数。"
+        MODE="$2"
+        shift 2
+        ;;
+      --xhttp-domain)
+        (($# >= 2)) || die "--xhttp-domain 缺少参数。"
+        XHTTP_DOMAIN="$2"
+        shift 2
+        ;;
+      --reality-domain)
+        (($# >= 2)) || die "--reality-domain 缺少参数。"
+        REALITY_DOMAIN="$2"
+        shift 2
+        ;;
+      --anytls-domain)
+        (($# >= 2)) || die "--anytls-domain 缺少参数。"
+        ANYTLS_DOMAIN="$2"
+        shift 2
+        ;;
+      --email)
+        (($# >= 2)) || die "--email 缺少参数。"
+        CERT_EMAIL="$2"
+        shift 2
+        ;;
+      --xhttp-uuid)
+        (($# >= 2)) || die "--xhttp-uuid 缺少参数。"
+        XHTTP_UUID="$2"
+        shift 2
+        ;;
+      --xhttp-path)
+        (($# >= 2)) || die "--xhttp-path 缺少参数。"
+        XHTTP_PATH="$2"
+        shift 2
+        ;;
+      --xhttp-port)
+        (($# >= 2)) || die "--xhttp-port 缺少参数。"
+        XHTTP_PORT="$2"
+        XHTTP_PORT_EXPLICIT=1
+        shift 2
+        ;;
+      --reality-port)
+        (($# >= 2)) || die "--reality-port 缺少参数。"
+        REALITY_PORT="$2"
+        REALITY_PORT_EXPLICIT=1
+        shift 2
+        ;;
+      --anytls-port)
+        (($# >= 2)) || die "--anytls-port 缺少参数。"
+        ANYTLS_PORT="$2"
+        ANYTLS_PORT_EXPLICIT=1
+        shift 2
+        ;;
+      --https-port)
+        (($# >= 2)) || die "--https-port 缺少参数。"
+        NGINX_HTTPS_PORT="$2"
+        shift 2
+        ;;
+      --repair-existing|--repair-all)
+        REPAIR_EXISTING=1
+        shift
+        ;;
+      --rotate-xhttp-key)
+        FORCE_XHTTP_KEY_ROTATION=1
+        shift
+        ;;
+      --no-install-cli)
+        INSTALL_CLI=0
+        shift
+        ;;
+      --format)
+        (($# >= 2)) || die "--format 缺少参数。"
+        EXPORT_FORMAT="$2"
+        shift 2
+        ;;
+      --output)
+        (($# >= 2)) || die "--output 缺少参数。"
+        EXPORT_OUTPUT="$2"
+        shift 2
+        ;;
+      --xhttp-vless-encryption)
+        (($# >= 2)) || die "--xhttp-vless-encryption 缺少参数。"
+        XHTTP_VLESS_ENCRYPTION="$2"
+        shift 2
+        ;;
+      --xhttp-vless-auth)
+        (($# >= 2)) || die "--xhttp-vless-auth 缺少参数。"
+        XHTTP_VLESS_AUTH="$2"
+        XHTTP_VLESS_AUTH_EXPLICIT=1
+        shift 2
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        die "未知参数：$1"
+        ;;
+    esac
+  done
+
+  if [[ "${ACTION}" == "export" ]]; then
+    case "${EXPORT_FORMAT}" in
+      clash|surge|uri|json) ;;
+      *) die "--format 只能是 clash、surge、uri 或 json。" ;;
+    esac
+  elif [[ "${EXPORT_FORMAT}" != "clash" || "${EXPORT_OUTPUT}" != "-" ]]; then
+    die "--format 和 --output 只能与 export 命令一起使用。"
+  fi
+}
+
+state_value() {
+  local protocol="$1"
+  local field="$2"
+  [[ -f "${STATE_FILE}" ]] || return 0
+  jq -r --arg protocol "${protocol}" --arg field "${field}" \
+    '.[$protocol] | if . == null then empty else .[$field] // empty end' \
+    "${STATE_FILE}" 2>/dev/null || true
+}
+
+state_has_node() {
+  local protocol="$1"
+  [[ -f "${STATE_FILE}" ]] || return 1
+  [[ "$(jq -r --arg protocol "${protocol}" '.[$protocol] != null' "${STATE_FILE}" 2>/dev/null)" == "true" ]]
+}
+
+init_state() {
+  install -d -m 0700 "${STATE_DIR}"
+  install -d -m 0700 "${BACKUP_ROOT}"
+  install -d -m 0700 "${CLIENT_DIR}"
+
+  if [[ ! -f "${STATE_FILE}" ]]; then
+    local tmp
+    tmp="$(mktemp "${STATE_DIR}/.state.XXXXXX")"
+    jq -n --argjson port "${NGINX_HTTPS_PORT}" \
+      '{version: 1, https_port: $port, xhttp: null, reality: null, anytls: null}' >"${tmp}"
+    chmod 0600 "${tmp}"
+    mv -f "${tmp}" "${STATE_FILE}"
+  fi
+
+  jq -e '.' "${STATE_FILE}" >/dev/null 2>&1 || die "状态文件格式损坏：${STATE_FILE}"
+
+  local existing_port
+  existing_port="$(jq -r '.https_port // empty' "${STATE_FILE}")"
+  if [[ -n "${existing_port}" && "${existing_port}" != "${NGINX_HTTPS_PORT}" ]]; then
+    die "状态文件记录的内部 HTTPS 端口是 ${existing_port}，本次参数是 ${NGINX_HTTPS_PORT}。"
+  fi
+
+  NEW_STATE_FILE="$(mktemp "${STATE_DIR}/.state.new.XXXXXX")"
+  cp -a "${STATE_FILE}" "${NEW_STATE_FILE}"
+  chmod 0600 "${NEW_STATE_FILE}"
+}
+
+set_new_state_node() {
+  local protocol="$1"
+  local node_json="$2"
+  local tmp
+  tmp="$(mktemp "${STATE_DIR}/.state.merge.XXXXXX")"
+  jq --arg protocol "${protocol}" --argjson node "${node_json}" \
+    --argjson port "${NGINX_HTTPS_PORT}" \
+    '.[$protocol] = $node | .https_port = $port' \
+    "${NEW_STATE_FILE}" >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${NEW_STATE_FILE}"
+}
+
+choose_interactive_mode() {
+  local choice
+  if systemctl is-active --quiet caddy 2>/dev/null; then
+    die "检测到 Caddy 正在运行，请先停止并禁用 Caddy。"
+  fi
+
+  cat <<'MENU'
+请选择部署方式
+  1. 部署 XHTTP
+  2. 部署 REALITY
+  3. 部署 AnyTLS
+  4. 部署全部协议
+  5. 查看当前状态
+  6. 退出
+MENU
+  read -r -p "请输入选项 [1-6]: " choice
+  case "${choice}" in
+    1) MODE="xhttp" ;;
+    2) MODE="reality" ;;
+    3) MODE="anytls" ;;
+    4) MODE="all" ;;
+    5) status; exit 0 ;;
+    6) exit 0 ;;
+    *) die "无效选项：${choice}" ;;
+  esac
+}
+
+choose_xhttp_vless_encryption() {
+  local choice
+  # 命令行或环境变量显式指定时，直接采用，不再询问。
+  if [[ -n "${XHTTP_VLESS_ENCRYPTION}" ]]; then
+    return 0
+  fi
+  # 已有节点已开启加密时，沿用状态文件中的参数。
+  choice="$(state_value xhttp decryption)"
+  if [[ -n "${choice}" ]]; then
+    XHTTP_VLESS_ENCRYPTION="1"
+    return 0
+  fi
+  # 非交互环境自动关闭，避免阻塞。
+  if ! [[ -t 0 ]]; then
+    XHTTP_VLESS_ENCRYPTION="0"
+    return 0
+  fi
+  cat <<'MENU'
+是否为 XHTTP 节点开启 VLESS Encryption？
+  1. 开启（ML-KEM-768 抗量子认证，推荐）
+  2. 开启（X25519 认证，握手更轻，不抗量子）
+  3. 不开启（仅依赖外层 TLS，默认）
+MENU
+  read -r -p "请输入选项 [1-3，直接回车为 3]: " choice || choice=""
+  case "${choice}" in
+    1)
+      XHTTP_VLESS_ENCRYPTION="1"
+      XHTTP_VLESS_AUTH="mlkem"
+      ;;
+    2)
+      XHTTP_VLESS_ENCRYPTION="1"
+      XHTTP_VLESS_AUTH="x25519"
+      ;;
+    *)
+      XHTTP_VLESS_ENCRYPTION="0"
+      ;;
+  esac
+}
+
+prompt_domain() {
+  local protocol="$1"
+  local current="$2"
+  local label current_hint input
+  case "${protocol}" in
+    xhttp) label="XHTTP 域名" ;;
+    reality) label="REALITY 域名" ;;
+    anytls) label="AnyTLS 域名" ;;
+    *) die "未知协议：${protocol}" ;;
+  esac
+
+  [[ -t 0 ]] || die "非交互运行必须提供 ${protocol} 域名参数。"
+  current_hint=""
+  [[ -n "${current}" ]] && current_hint=" [${current}]"
+  read -r -p "请输入 ${label}${current_hint}: " input
+  if [[ -z "${input}" ]]; then
+    input="${current}"
+  fi
+  [[ -n "${input}" ]] || die "${label}不能为空。"
+  printf '%s' "${input}"
+}
+
+resolve_domains() {
+  local existing_xhttp existing_reality existing_anytls
+  existing_xhttp="$(state_value xhttp domain)"
+  existing_reality="$(state_value reality domain)"
+  existing_anytls="$(state_value anytls domain)"
+
+  case "${MODE}" in
+    all|xhttp)
+      if [[ -z "${XHTTP_DOMAIN}" ]]; then
+        if [[ -n "${existing_xhttp}" ]]; then
+          XHTTP_DOMAIN="${existing_xhttp}"
+        elif [[ "${INTERACTIVE}" == "1" ]]; then
+          XHTTP_DOMAIN="$(prompt_domain xhttp "")"
+        else
+          die "安装 XHTTP 时必须提供 --xhttp-domain。"
+        fi
+      fi
+      ;;
+  esac
+
+  case "${MODE}" in
+    all|reality)
+      if [[ -z "${REALITY_DOMAIN}" ]]; then
+        if [[ -n "${existing_reality}" ]]; then
+          REALITY_DOMAIN="${existing_reality}"
+        elif [[ "${INTERACTIVE}" == "1" ]]; then
+          REALITY_DOMAIN="$(prompt_domain reality "")"
+        else
+          die "安装 REALITY 时必须提供 --reality-domain。"
+        fi
+      fi
+      ;;
+  esac
+
+  case "${MODE}" in
+    all|anytls)
+      if [[ -z "${ANYTLS_DOMAIN}" ]]; then
+        if [[ -n "${existing_anytls}" ]]; then
+          ANYTLS_DOMAIN="${existing_anytls}"
+        elif [[ "${INTERACTIVE}" == "1" ]]; then
+          ANYTLS_DOMAIN="$(prompt_domain anytls "")"
+        else
+          die "安装 AnyTLS 时必须提供 --anytls-domain。"
+        fi
+      fi
+      ;;
+  esac
+
+  if [[ "${MODE}" == "all" || "${MODE}" == "xhttp" ]]; then
+    validate_domain "${XHTTP_DOMAIN}" || die "XHTTP 域名格式不合法：${XHTTP_DOMAIN}"
+  fi
+  if [[ "${MODE}" == "all" || "${MODE}" == "reality" ]]; then
+    validate_domain "${REALITY_DOMAIN}" || die "REALITY 域名格式不合法：${REALITY_DOMAIN}"
+  fi
+  if [[ "${MODE}" == "all" || "${MODE}" == "anytls" ]]; then
+    validate_domain "${ANYTLS_DOMAIN}" || die "AnyTLS 域名格式不合法：${ANYTLS_DOMAIN}"
+  fi
+
+  local domains=() duplicate
+  [[ -n "${XHTTP_DOMAIN}" ]] && domains+=("${XHTTP_DOMAIN}")
+  [[ -n "${REALITY_DOMAIN}" ]] && domains+=("${REALITY_DOMAIN}")
+  [[ -n "${ANYTLS_DOMAIN}" ]] && domains+=("${ANYTLS_DOMAIN}")
+  if ((${#domains[@]} > 1)); then
+    duplicate="$(printf '%s\n' "${domains[@]}" | sort | uniq -d | head -n 1)"
+    [[ -z "${duplicate}" ]] || die "XHTTP、REALITY 和 AnyTLS 必须使用不同域名：${duplicate}"
+  fi
+
+  if [[ -n "${existing_xhttp}" && -n "${XHTTP_DOMAIN}" && "${existing_xhttp}" != "${XHTTP_DOMAIN}" ]]; then
+    die "XHTTP 已使用域名 ${existing_xhttp}，更改域名需要先手动迁移旧节点。"
+  fi
+  if [[ -n "${existing_reality}" && -n "${REALITY_DOMAIN}" && "${existing_reality}" != "${REALITY_DOMAIN}" ]]; then
+    die "REALITY 已使用域名 ${existing_reality}，更改域名需要先手动迁移旧节点。"
+  fi
+  if [[ -n "${existing_anytls}" && -n "${ANYTLS_DOMAIN}" && "${existing_anytls}" != "${ANYTLS_DOMAIN}" ]]; then
+    die "AnyTLS 已使用域名 ${existing_anytls}，更改域名需要先手动迁移旧节点。"
+  fi
+}
+
+install_dependencies() {
+  info "安装系统依赖"
+  apt-get update -y
+  DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    ca-certificates curl jq unzip tar nginx certbot openssl libnginx-mod-stream iproute2
+
+  if [[ ! -f /etc/nginx/nginx.conf ]]; then
+    warn "/etc/nginx/nginx.conf 缺失，尝试重装 Nginx 基础配置。"
+    DEBIAN_FRONTEND=noninteractive apt-get \
+      -o Dpkg::Options::="--force-confmiss" \
+      install --reinstall -y nginx nginx-common
+  fi
+  [[ -f /etc/nginx/nginx.conf ]] || die "无法恢复 /etc/nginx/nginx.conf。"
+
+  NGINX_VER="$(nginx -v 2>&1 | sed -E 's#.*nginx/([0-9.]+).*#\1#')"
+  [[ -n "${NGINX_VER}" ]] || die "无法识别 Nginx 版本。"
+
+  install -d -m 0755 "${NGINX_SITES_AVAILABLE}" "${NGINX_SITES_ENABLED}"
+  install -d -m 0755 /etc/nginx/proxy-stack
+  install -d -m 0755 \
+    "${WEB_ROOT}" \
+    "${ACME_ROOT}" \
+    "${ACME_ROOT}/.well-known" \
+    "${ACME_ROOT}/.well-known/acme-challenge"
+  chmod 0755 \
+    "${WEB_ROOT}" \
+    "${ACME_ROOT}" \
+    "${ACME_ROOT}/.well-known" \
+    "${ACME_ROOT}/.well-known/acme-challenge"
+  install -d -m 0750 /usr/local/etc/xray
+  install -d -m 0700 /root/proxy-stack-clients
+}
+
+preflight_environment() {
+  if command -v ss >/dev/null 2>&1; then
+    if port_is_listening 80 && ! systemctl is-active --quiet nginx 2>/dev/null; then
+      die "公网 80 已被其它服务占用。请使用全新服务器或先完成旧节点迁移。"
+    fi
+    if port_is_listening 443 && ! { [[ -f "${NGINX_STREAM_FILE}" ]] && systemctl is-active --quiet nginx 2>/dev/null; }; then
+      die "公网 443 已被其它服务占用。请使用全新服务器或先完成旧节点迁移。"
+    fi
+  fi
+  if systemctl is-active --quiet caddy 2>/dev/null; then
+    die "检测到 Caddy 正在运行。这个脚本要求 Nginx 独占 80/443。"
+  fi
+  if systemctl is-active --quiet xray.service 2>/dev/null; then
+    die "检测到旧的 xray.service 正在运行。请先迁移或停用旧服务。"
+  fi
+
+  local link base
+  for link in "${NGINX_SITES_ENABLED}"/*; do
+    [[ -e "${link}" || -L "${link}" ]] || continue
+    base="${link##*/}"
+    case "${base}" in
+      default|proxy-stack-*)
+        ;;
+      *)
+        die "检测到未管理的 Nginx 站点 ${base}。请使用全新服务器或先完成迁移。"
+        ;;
+    esac
+  done
+}
+
+create_backup() {
+  local stamp
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  BACKUP_DIR="$(mktemp -d "${BACKUP_ROOT}/${stamp}.XXXXXX")"
+  install -d -m 0700 "${BACKUP_DIR}/nginx" "${BACKUP_DIR}/xray"
+  [[ -f "${NGINX_CONF}" ]] && cp -a "${NGINX_CONF}" "${BACKUP_DIR}/nginx/"
+  [[ -f "${XRAY_CONFIG}" ]] && cp -a "${XRAY_CONFIG}" "${BACKUP_DIR}/xray/"
+  [[ -f "${XRAY_SERVICE_FILE}" ]] && cp -a "${XRAY_SERVICE_FILE}" "${BACKUP_DIR}/xray/"
+  [[ -f "${SING_BOX_CONFIG}" ]] && cp -a "${SING_BOX_CONFIG}" "${BACKUP_DIR}/xray/"
+  [[ -f "${SING_BOX_SERVICE_FILE}" ]] && cp -a "${SING_BOX_SERVICE_FILE}" "${BACKUP_DIR}/xray/"
+  [[ -d "${SING_BOX_SERVICE_DROPIN_DIR}" ]] && cp -a "${SING_BOX_SERVICE_DROPIN_DIR}" "${BACKUP_DIR}/xray/"
+  [[ -f "${CERT_HOOK}" ]] && cp -a "${CERT_HOOK}" "${BACKUP_DIR}/cert-hook.sh"
+  [[ -f "${STATE_FILE}" ]] && cp -a "${STATE_FILE}" "${BACKUP_DIR}/"
+  [[ -d "${CLIENT_DIR}" ]] && cp -a "${CLIENT_DIR}" "${BACKUP_DIR}/clients"
+  [[ -d "${NGINX_STREAM_DIR}" ]] && cp -a "${NGINX_STREAM_DIR}" "${BACKUP_DIR}/nginx/"
+  install -d -m 0700 "${BACKUP_DIR}/nginx/sites-available" "${BACKUP_DIR}/nginx/sites-enabled"
+  if [[ -e "${NGINX_SITES_ENABLED}/default" || -L "${NGINX_SITES_ENABLED}/default" ]]; then
+    cp -a "${NGINX_SITES_ENABLED}/default" "${BACKUP_DIR}/nginx/sites-enabled/" 2>/dev/null || true
+  fi
+  local file
+  for file in "${NGINX_SITES_AVAILABLE}"/proxy-stack-*; do
+    [[ -e "${file}" ]] || continue
+    cp -a "${file}" "${BACKUP_DIR}/nginx/sites-available/"
+  done
+  for file in "${NGINX_SITES_ENABLED}"/proxy-stack-*; do
+    [[ -e "${file}" || -L "${file}" ]] || continue
+    cp -a "${file}" "${BACKUP_DIR}/nginx/sites-enabled/"
+  done
+  prune_backups
+  info "当前配置已备份到 ${BACKUP_DIR}"
+}
+
+restore_file_from_backup() {
+  local source="$1"
+  local destination="$2"
+  if [[ -e "${source}" || -L "${source}" ]]; then
+    install -d -m 0755 "$(dirname "${destination}")"
+    rm -f -- "${destination}"
+    cp -a -- "${source}" "${destination}"
+  else
+    rm -f -- "${destination}"
+  fi
+}
+
+restore_backup() {
+  local restored_state=0 state_path="${BACKUP_DIR}/state.json"
+  warn "部署失败，正在从 ${BACKUP_DIR} 回滚。"
+  systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+
+  restore_file_from_backup "${BACKUP_DIR}/nginx/nginx.conf" "${NGINX_CONF}"
+  rm -rf -- "${NGINX_STREAM_DIR}"
+  if [[ -d "${BACKUP_DIR}/nginx/proxy-stack" ]]; then
+    cp -a "${BACKUP_DIR}/nginx/proxy-stack" "${NGINX_STREAM_DIR}"
+  fi
+
+  rm -f "${NGINX_SITES_AVAILABLE}"/proxy-stack-* "${NGINX_SITES_ENABLED}"/proxy-stack-*
+  if compgen -G "${BACKUP_DIR}/nginx/sites-available/proxy-stack-*" >/dev/null; then
+    cp -a "${BACKUP_DIR}"/nginx/sites-available/proxy-stack-* "${NGINX_SITES_AVAILABLE}/"
+  fi
+  if compgen -G "${BACKUP_DIR}/nginx/sites-enabled/proxy-stack-*" >/dev/null; then
+    cp -a "${BACKUP_DIR}"/nginx/sites-enabled/proxy-stack-* "${NGINX_SITES_ENABLED}/"
+  fi
+  restore_file_from_backup "${BACKUP_DIR}/nginx/sites-enabled/default" "${NGINX_SITES_ENABLED}/default"
+
+  restore_file_from_backup "${BACKUP_DIR}/xray/proxy-stack.json" "${XRAY_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/xray/xray-proxy-stack.service" "${XRAY_SERVICE_FILE}"
+  restore_file_from_backup "${BACKUP_DIR}/xray/anytls.json" "${SING_BOX_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/xray/sing-box-anytls.service" "${SING_BOX_SERVICE_FILE}"
+  rm -rf -- "${SING_BOX_SERVICE_DROPIN_DIR}"
+  if [[ -d "${BACKUP_DIR}/xray/sing-box-anytls.service.d" ]]; then
+    cp -a "${BACKUP_DIR}/xray/sing-box-anytls.service.d" "${SING_BOX_SERVICE_DROPIN_DIR}"
+  fi
+  restore_file_from_backup "${BACKUP_DIR}/cert-hook.sh" "${CERT_HOOK}"
+
+  rm -rf -- "${CLIENT_DIR}"
+  if [[ -d "${BACKUP_DIR}/clients" ]]; then
+    cp -a "${BACKUP_DIR}/clients" "${CLIENT_DIR}"
+  fi
+  restore_file_from_backup "${state_path}" "${STATE_FILE}"
+
+  if [[ -f "${STATE_FILE}" ]] && jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null 2>&1; then
+    restored_state=1
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if ((restored_state == 1)); then
+    systemctl enable "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl restart "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || warn "旧 Xray 服务恢复失败。"
+  fi
+  if [[ -f "${STATE_FILE}" ]] && jq -e '.anytls != null' "${STATE_FILE}" >/dev/null 2>&1; then
+    systemctl enable "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl restart "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || warn "旧 sing-box 服务恢复失败。"
+  fi
+  if nginx -t >/dev/null 2>&1; then
+    systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || warn "旧 Nginx 配置恢复后重载失败。"
+  else
+    warn "旧 Nginx 配置恢复后未通过 nginx -t，请立即检查 ${BACKUP_DIR}。"
+  fi
+  warn "回滚完成；备份仍保留在 ${BACKUP_DIR}。"
+}
+
+watch_install_exit() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  cleanup_runtime
+  if ((rc != 0 && INSTALL_TX_ACTIVE == 1 && INSTALL_COMMITTED == 0)); then
+    restore_backup
+  fi
+  exit "${rc}"
+}
+
+prune_backups() {
+  local backup count=0
+  while IFS= read -r backup; do
+    count=$((count + 1))
+    if ((count > BACKUP_KEEP)); then
+      rm -rf -- "${backup}"
+    fi
+  done < <(find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d -print | sort -r)
+}
+
+render_http_bootstrap() {
+  local dest="$1"
+  cat >"${dest}" <<NGINX_HTTP
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    server_tokens off;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${ACME_ROOT};
+        default_type text/plain;
+    }
+
+    location / {
+        return 404;
+    }
+}
+NGINX_HTTP
+}
+
+write_http_bootstrap() {
+  local tmp
+  tmp="$(mktemp "${NGINX_SITES_AVAILABLE}/.proxy-stack-http.XXXXXX")"
+  render_http_bootstrap "${tmp}"
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${NGINX_HTTP_SITE}"
+  ln -sfn "${NGINX_HTTP_SITE}" "${NGINX_SITES_ENABLED}/proxy-stack-http"
+
+  if [[ -e "${NGINX_SITES_ENABLED}/default" || -L "${NGINX_SITES_ENABLED}/default" ]]; then
+    unlink "${NGINX_SITES_ENABLED}/default"
+  fi
+
+  nginx -t
+  systemctl enable --now nginx
+  systemctl reload nginx
+}
+
+ensure_xray_user() {
+  if ! getent group "${XRAY_USER}" >/dev/null 2>&1; then
+    groupadd --system "${XRAY_USER}"
+  fi
+  if ! id -u "${XRAY_USER}" >/dev/null 2>&1; then
+    useradd --system --gid "${XRAY_USER}" --home-dir /nonexistent --shell /usr/sbin/nologin "${XRAY_USER}"
+  fi
+  install -d -m 0750 -o root -g "${XRAY_USER}" /usr/local/etc/xray
+}
+
+ensure_sing_box_user() {
+  if ! getent group "${SING_BOX_USER}" >/dev/null 2>&1; then
+    groupadd --system "${SING_BOX_USER}"
+  fi
+  if ! id -u "${SING_BOX_USER}" >/dev/null 2>&1; then
+    useradd --system --gid "${SING_BOX_USER}" --home-dir /nonexistent --shell /usr/sbin/nologin "${SING_BOX_USER}"
+  fi
+  install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CONFIG_DIR}" "${SING_BOX_CERT_DIR}"
+}
+
+port_is_listening() {
+  local port="$1"
+  ss -lntH 2>/dev/null | awk '{print $4}' | grep -Eq "(^|:)${port}$"
+}
+
+check_port_availability() {
+  if port_is_listening 80 && ! systemctl is-active --quiet nginx 2>/dev/null; then
+    die "公网 80 已被其它服务占用。请使用全新服务器或先完成旧节点迁移。"
+  fi
+  if port_is_listening 443; then
+    if [[ -f "${NGINX_STREAM_FILE}" ]] && systemctl is-active --quiet nginx 2>/dev/null; then
+      warn "检测到本脚本管理的 443 stream 配置，继续修复安装。"
+    else
+      die "公网 443 已被其它服务占用。请使用全新服务器或先完成旧节点迁移。"
+    fi
+  fi
+
+  local port
+  for port in "${NGINX_HTTPS_PORT}" "${XHTTP_PORT}" "${REALITY_PORT}" "${ANYTLS_PORT}"; do
+    if port_is_listening "${port}"; then
+      if [[ "${port}" == "${NGINX_HTTPS_PORT}" ]]         && systemctl is-active --quiet nginx 2>/dev/null         && find "${NGINX_SITES_ENABLED}" -maxdepth 1 -name 'proxy-stack-*' -print -quit 2>/dev/null | grep -q .; then
+        continue
+      fi
+      if [[ "${port}" == "${XHTTP_PORT}" || "${port}" == "${REALITY_PORT}" ]]         && systemctl is-active --quiet "${XRAY_SERVICE_NAME}.service" 2>/dev/null; then
+        continue
+      fi
+      if [[ "${port}" == "${ANYTLS_PORT}" ]]         && systemctl is-active --quiet "${SING_BOX_SERVICE_NAME}.service" 2>/dev/null; then
+        continue
+      fi
+      die "内部端口 ${port} 已被占用。"
+    fi
+  done
+}
+
+version_at_least() {
+  local installed="${1#v}"
+  local required="${2#v}"
+  dpkg --compare-versions "${installed}" ge "${required}"
+}
+
+xray_installed_version() {
+  xray version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
+}
+
+sing_box_installed_version() {
+  sing-box version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
+}
+
+release_tag() {
+  local version="$1"
+  if [[ "${version}" == "latest" ]]; then
+    printf 'latest'
+  else
+    printf 'v%s' "${version#v}"
+  fi
+}
+
+install_xray_binary() {
+  local installed_version=""
+  if command -v xray >/dev/null 2>&1 && [[ "${FORCE_XRAY_INSTALL}" != "1" ]]; then
+    installed_version="$(xray_installed_version)"
+    if [[ "${XRAY_VERSION}" == "latest" ]] \
+      || { [[ -n "${installed_version}" ]] && version_at_least "${installed_version}" "${XRAY_VERSION}"; }; then
+      local detected_xray
+      detected_xray="$(command -v xray)"
+      if [[ "${detected_xray}" != "/usr/local/bin/xray" ]]; then
+        install -m 0755 "${detected_xray}" /usr/local/bin/xray
+      fi
+      info "复用现有 Xray：$(xray version 2>/dev/null | head -n 1)"
+      return
+    fi
+    warn "现有 Xray ${installed_version:-unknown} 低于要求的 ${XRAY_VERSION}，将安装固定版本。"
+  fi
+
+  local asset release_api release_json asset_url digest zip_path unpack_dir xray_bin tag
+  case "$(uname -m)" in
+    x86_64|amd64) asset="Xray-linux-64.zip" ;;
+    aarch64|arm64) asset="Xray-linux-arm64-v8a.zip" ;;
+    *) die "不支持的 CPU 架构：$(uname -m)" ;;
+  esac
+
+  tag="$(release_tag "${XRAY_VERSION}")"
+  if [[ "${tag}" == "latest" ]]; then
+    release_api="https://api.github.com/repos/XTLS/Xray-core/releases/latest"
+  else
+    release_api="https://api.github.com/repos/XTLS/Xray-core/releases/tags/${tag}"
+  fi
+
+  info "从 GitHub 获取 Xray 发布信息"
+  release_json="$(curl -fsSL --retry 3 --connect-timeout 15 "${release_api}")" \
+    || die "无法获取 Xray 发布信息。"
+  asset_url="$(printf '%s' "${release_json}" | jq -r --arg name "${asset}" \
+    '.assets[] | select(.name == $name) | .url' | head -n 1)"
+  digest="$(printf '%s' "${release_json}" | jq -r --arg name "${asset}" \
+    '.assets[] | select(.name == $name) | .digest // empty' | head -n 1)"
+  [[ -n "${asset_url}" ]] || die "发布信息中找不到 ${asset}。"
+  [[ "${digest}" == sha256:* ]] || die "发布信息缺少 ${asset} 的 SHA256 摘要。"
+
+  zip_path="${TMP_RUNTIME}/${asset}"
+  info "下载并校验 Xray"
+  curl -fL --retry 3 --connect-timeout 15 \
+    -H 'Accept: application/octet-stream' \
+    -o "${zip_path}" "${asset_url}"
+  printf '%s  %s\n' "${digest#sha256:}" "${zip_path}" | sha256sum -c - >/dev/null
+
+  unpack_dir="${TMP_RUNTIME}/xray-unpack"
+  install -d -m 0700 "${unpack_dir}"
+  unzip -q "${zip_path}" -d "${unpack_dir}"
+  xray_bin="$(find "${unpack_dir}" -type f -name xray -perm -111 | head -n 1)"
+  [[ -n "${xray_bin}" ]] || die "Xray 压缩包中没有找到可执行文件。"
+  install -m 0755 "${xray_bin}" /usr/local/bin/xray
+}
+
+install_sing_box_binary() {
+  local installed_version=""
+  if command -v sing-box >/dev/null 2>&1 && [[ "${FORCE_SING_BOX_INSTALL}" != "1" ]]; then
+    installed_version="$(sing_box_installed_version)"
+    if [[ "${SING_BOX_VERSION}" == "latest" ]] \
+      || { [[ -n "${installed_version}" ]] && version_at_least "${installed_version}" "${SING_BOX_VERSION}"; }; then
+      local detected_sing_box
+      detected_sing_box="$(command -v sing-box)"
+      if [[ "${detected_sing_box}" != "${SING_BOX_BIN}" ]]; then
+        install -m 0755 "${detected_sing_box}" "${SING_BOX_BIN}"
+      fi
+      info "复用现有 sing-box：$(sing-box version 2>/dev/null | head -n 1)"
+      return
+    fi
+    warn "现有 sing-box ${installed_version:-unknown} 低于要求的 ${SING_BOX_VERSION}，将安装固定版本。"
+  fi
+
+  local arch asset release_api release_json asset_url digest archive unpack_dir sing_box_bin tag
+  case "$(uname -m)" in
+    x86_64|amd64) arch="amd64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *) die "sing-box 不支持当前 CPU 架构：$(uname -m)" ;;
+  esac
+
+  tag="$(release_tag "${SING_BOX_VERSION}")"
+  if [[ "${tag}" == "latest" ]]; then
+    release_api="https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+  else
+    release_api="https://api.github.com/repos/SagerNet/sing-box/releases/tags/${tag}"
+  fi
+
+  info "从 GitHub 获取 sing-box 发布信息"
+  release_json="$(curl -fsSL --retry 3 --connect-timeout 15 "${release_api}")" \
+    || die "无法获取 sing-box 发布信息。"
+  asset="$(printf '%s' "${release_json}" | jq -r --arg arch "${arch}" \
+    '.assets[] | select(.name | test("^sing-box-[0-9.]+-linux-" + $arch + "\\.tar\\.gz$")) | .name' | head -n 1)"
+  asset_url="$(printf '%s' "${release_json}" | jq -r --arg name "${asset}" \
+    '.assets[] | select(.name == $name) | .url' | head -n 1)"
+  digest="$(printf '%s' "${release_json}" | jq -r --arg name "${asset}" \
+    '.assets[] | select(.name == $name) | .digest // empty' | head -n 1)"
+  [[ -n "${asset}" && -n "${asset_url}" ]] || die "发布信息中找不到 sing-box linux-${arch} 压缩包。"
+  [[ "${digest}" == sha256:* ]] || die "发布信息缺少 ${asset} 的 SHA256 摘要。"
+
+  archive="${TMP_RUNTIME}/${asset}"
+  info "下载并校验 sing-box"
+  curl -fL --retry 3 --connect-timeout 15 \
+    -H 'Accept: application/octet-stream' \
+    -o "${archive}" "${asset_url}"
+  printf '%s  %s\n' "${digest#sha256:}" "${archive}" | sha256sum -c - >/dev/null
+
+  unpack_dir="${TMP_RUNTIME}/sing-box-unpack"
+  install -d -m 0700 "${unpack_dir}"
+  tar -xzf "${archive}" -C "${unpack_dir}"
+  sing_box_bin="$(find "${unpack_dir}" -type f -name sing-box -perm -111 | head -n 1)"
+  [[ -n "${sing_box_bin}" ]] || die "sing-box 压缩包中没有找到可执行文件。"
+  install -m 0755 "${sing_box_bin}" "${SING_BOX_BIN}"
+}
+
+certificate_is_usable() {
+  local cert="$1"
+  local key="$2"
+  local hostname="$3"
+  local min_days="$4"
+  local checkhost_output cert_pub key_pub
+
+  [[ -s "${cert}" && -s "${key}" ]] || return 1
+  openssl x509 -in "${cert}" -noout -checkend "$((min_days * 86400))" >/dev/null 2>&1 || return 1
+  checkhost_output="$(openssl x509 -in "${cert}" -noout -checkhost "${hostname}" 2>&1)" || return 1
+  grep -Fq "does match" <<<"${checkhost_output}" || return 1
+
+  cert_pub="$(openssl x509 -in "${cert}" -pubkey -noout 2>/dev/null \
+    | openssl pkey -pubin -outform DER 2>/dev/null \
+    | openssl dgst -sha256 2>/dev/null)" || return 1
+  key_pub="$(openssl pkey -in "${key}" -pubout -outform DER 2>/dev/null \
+    | openssl dgst -sha256 2>/dev/null)" || return 1
+  [[ -n "${cert_pub}" && "${cert_pub}" == "${key_pub}" ]]
+}
+
+ensure_certificate() {
+  local domain="$1"
+  local fullchain="/etc/letsencrypt/live/${domain}/fullchain.pem"
+  local privkey="/etc/letsencrypt/live/${domain}/privkey.pem"
+  local renewal_conf="/etc/letsencrypt/renewal/${domain}.conf"
+  local need_force=0
+
+  if [[ "${FORCE_CERT_REISSUE}" == "0" ]] \
+    && certificate_is_usable "${fullchain}" "${privkey}" "${domain}" "${CERT_MIN_VALID_DAYS}"; then
+    info "复用 ${domain} 的有效证书"
+    return
+  fi
+
+  # 证书文件存在但不满足域名、期限或私钥校验时必须强制重签，否则
+  # --keep-until-expiring 可能直接跳过处理。
+  if [[ "${FORCE_CERT_REISSUE}" == "1" || -f "${renewal_conf}" || -e "${fullchain}" ]]; then
+    need_force=1
+  fi
+
+  info "申请或更新 ${domain} 的证书"
+  local -a certbot_args=(
+    certonly --webroot -w "${ACME_ROOT}"
+    -d "${domain}" --cert-name "${domain}"
+    --non-interactive --agree-tos --keep-until-expiring
+    --preferred-challenges http
+  )
+  if [[ "${need_force}" == "1" ]]; then
+    certbot_args+=(--force-renewal)
+  fi
+  if [[ -n "${CERT_EMAIL}" ]]; then
+    certbot_args+=(--email "${CERT_EMAIL}")
+  else
+    certbot_args+=(--register-unsafely-without-email)
+  fi
+  (umask 022; certbot "${certbot_args[@]}")
+  NEW_CERT_COUNT=$((NEW_CERT_COUNT + 1))
+}
+
+site_brand() {
+  local domain="$1"
+  local first="${domain%%.*}"
+  printf '%s' "${first}" | tr '[:lower:]' '[:upper:]'
+}
+
+generate_reality_keys() {
+  local output private_key public_key
+  output="$(xray x25519 2>/dev/null)" || die "无法生成 REALITY 密钥。"
+  private_key="$(printf '%s\n' "${output}" | sed -n 's/^PrivateKey:[[:space:]]*//p' | head -n 1)"
+  public_key="$(printf '%s\n' "${output}" | sed -n 's/^Password[^:]*:[[:space:]]*//p' | head -n 1)"
+  [[ "${private_key}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "无法解析 REALITY 私钥。"
+  [[ "${public_key}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "无法解析 REALITY 公钥。"
+  printf '%s\n%s\n' "${private_key}" "${public_key}"
+}
+
+generate_vless_encryption() {
+  # 输出两行：第一行服务端 decryption，第二行客户端 encryption。
+  local auth="${1}" raw line decryption encryption
+  command -v xray >/dev/null 2>&1 || die "未找到 xray，无法生成 VLESS Encryption 参数。"
+  raw="$(xray vlessenc 2>&1)" || die "xray vlessenc 执行失败，请升级 Xray-core。"
+  if [[ "${raw}" == *"unknown command"* ]]; then
+    die "当前 Xray 版本不支持 xray vlessenc，请使用 v26.11.9 或更新版本。"
+  fi
+  case "${auth}" in
+    mlkem) line="ML-KEM-768" ;;
+    x25519) line="X25519" ;;
+    *) die "未知的 VLESS Encryption 认证方式：${auth}" ;;
+  esac
+  decryption="$(printf '%s\n' "${raw}" | jq -R -s --arg auth "Authentication: ${line}," '
+    split("\n")
+    | [range(length) as $i | select(.[$i] != null and (.[$i] | startswith($auth)))
+       | .[$i + 1] | select(. != null and contains("\"decryption\""))]
+    | first // empty
+    | capture("\"decryption\": *\"(?<v>[^\"]+)\"").v
+  ' -r 2>/dev/null || true)"
+  encryption="$(printf '%s\n' "${raw}" | jq -R -s --arg auth "Authentication: ${line}," '
+    split("\n")
+    | [range(length) as $i | select(.[$i] != null and (.[$i] | startswith($auth)))
+       | .[$i + 2] | select(. != null and contains("\"encryption\""))]
+    | first // empty
+    | capture("\"encryption\": *\"(?<v>[^\"]+)\"").v
+  ' -r 2>/dev/null || true)"
+  [[ "${decryption}" == mlkem768x25519plus.* ]] || die "无法从 xray vlessenc 输出解析 decryption。"
+  [[ "${encryption}" == mlkem768x25519plus.* ]] || die "无法从 xray vlessenc 输出解析 encryption。"
+  printf '%s\n%s\n' "${decryption}" "${encryption}"
+}
+
+prepare_xhttp_vless_encryption() {
+  # 入参为已构建的 XHTTP 节点 JSON，输出补全 VLESS Encryption 参数后的节点 JSON。
+  local existing="$1" want_encryption auth existing_encryption existing_decryption existing_auth
+  local encryption decryption key_lines
+
+  want_encryption="${XHTTP_VLESS_ENCRYPTION}"
+  if [[ -z "${want_encryption}" && -n "$(jq -r '.decryption // empty' <<<"${existing}")" ]]; then
+    want_encryption="1"
+  fi
+  want_encryption="${want_encryption:-0}"
+
+  existing_encryption="$(jq -r '.encryption // empty' <<<"${existing}")"
+  existing_decryption="$(jq -r '.decryption // empty' <<<"${existing}")"
+
+  if [[ "${want_encryption}" == "0" ]]; then
+    if [[ -n "${existing_decryption}" && "${FORCE_XHTTP_KEY_ROTATION}" != "1" ]]; then
+      die "关闭已有 VLESS Encryption 会更换凭据，必须显式传入 --rotate-xhttp-key。"
+    fi
+    printf '%s' "$(jq -c 'del(.encryption, .decryption, .vless_auth)' <<<"${existing}")"
+    return 0
+  fi
+
+  if [[ -n "${existing_decryption}" && "${FORCE_XHTTP_KEY_ROTATION}" != "1" ]]; then
+    if [[ -n "${XHTTP_ENCRYPTION}" || -n "${XHTTP_DECRYPTION}" ]]; then
+      if [[ "${XHTTP_ENCRYPTION}" == "${existing_encryption}" && "${XHTTP_DECRYPTION}" == "${existing_decryption}" ]]; then
+        printf '%s' "${existing}"
+        return 0
+      fi
+      die "XHTTP 已开启 VLESS Encryption，替换密钥必须显式传入 --rotate-xhttp-key。"
+    fi
+    [[ -n "${existing_encryption}" ]] || die "XHTTP 状态文件缺少客户端 encryption 参数，无法安全复用。"
+    printf '%s' "${existing}"
+    return 0
+  fi
+
+  if [[ -n "${XHTTP_ENCRYPTION}" || -n "${XHTTP_DECRYPTION}" ]]; then
+    printf '%s' "$(jq -c --arg e "${XHTTP_ENCRYPTION}" --arg d "${XHTTP_DECRYPTION}" \
+      '.encryption = $e | .decryption = $d' <<<"${existing}")"
+    return 0
+  fi
+
+  existing_auth="$(jq -r '.vless_auth // empty' <<<"${existing}")"
+  auth="${XHTTP_VLESS_AUTH}"
+  if [[ "${XHTTP_VLESS_AUTH_EXPLICIT}" != "1" && -n "${existing_auth}" ]]; then
+    auth="${existing_auth}"
+  fi
+  info "生成 VLESS Encryption 参数（认证方式：${auth}）" >&2
+  key_lines="$(generate_vless_encryption "${auth}")"
+  decryption="$(sed -n '1p' <<<"${key_lines}")"
+  encryption="$(sed -n '2p' <<<"${key_lines}")"
+  printf '%s' "$(jq -c --arg e "${encryption}" --arg d "${decryption}" --arg a "${auth}" \
+    '.encryption = $e | .decryption = $d | .vless_auth = $a' <<<"${existing}")"
+}
+
+protocol_is_requested() {
+  local protocol="$1"
+  [[ "${REPAIR_EXISTING}" == "1" || "${MODE}" == "all" || "${MODE}" == "${protocol}" ]]
+}
+
+validate_unselected_nodes() {
+  local protocol domain fullchain privkey file symlink
+  for protocol in xhttp reality anytls; do
+    jq -e --arg protocol "${protocol}" '.[$protocol] != null' "${NEW_STATE_FILE}" >/dev/null || continue
+    protocol_is_requested "${protocol}" && continue
+
+    domain="$(jq -r --arg protocol "${protocol}" '.[$protocol].domain // empty' "${NEW_STATE_FILE}")"
+    validate_domain "${domain}" || die "${protocol} 状态中的域名不合法：${domain}"
+
+    fullchain="/etc/letsencrypt/live/${domain}/fullchain.pem"
+    privkey="/etc/letsencrypt/live/${domain}/privkey.pem"
+    certificate_is_usable "${fullchain}" "${privkey}" "${domain}" 0 \
+      || die "${protocol} 证书当前不可用。默认不会修改未选协议；请单独执行 --mode ${protocol} 或传入 --repair-existing。"
+
+    case "${protocol}" in
+      xhttp|reality)
+        file="${NGINX_SITES_AVAILABLE}/proxy-stack-${protocol}-${domain}.conf"
+        symlink="${NGINX_SITES_ENABLED}/proxy-stack-${protocol}-${domain}.conf"
+        [[ -f "${file}" && ( -e "${symlink}" || -L "${symlink}" ) ]] \
+          || die "${protocol} 的 Nginx 站点配置不完整。默认不会修改未选协议；请单独执行 --mode ${protocol} 或传入 --repair-existing。"
+        ;;
+      anytls)
+        file="${NGINX_SITES_AVAILABLE}/proxy-stack-anytls-${domain}.conf"
+        symlink="${NGINX_SITES_ENABLED}/proxy-stack-anytls-${domain}.conf"
+        [[ -f "${file}" && ( -e "${symlink}" || -L "${symlink}" ) ]] \
+          || die "AnyTLS 的 Nginx HTTP 站点配置不完整。默认不会修改未选协议；请单独执行 --mode anytls 或传入 --repair-existing。"
+        [[ -s "${SING_BOX_CONFIG}" && -s "${SING_BOX_CERT_FILE}" && -s "${SING_BOX_KEY_FILE}" ]] \
+          || die "AnyTLS 的服务或证书副本不完整。默认不会修改未选协议；请单独执行 --mode anytls 或传入 --repair-existing。"
+        certificate_is_usable "${SING_BOX_CERT_FILE}" "${SING_BOX_KEY_FILE}" "${domain}" 0 \
+          || die "AnyTLS 服务端证书副本当前不可用。请单独执行 --mode anytls 或传入 --repair-existing。"
+        ;;
+    esac
+  done
+}
+
+managed_domains_for_mode() {
+  local state_file="$1"
+  jq -r --arg mode "${MODE}" --arg repair "${REPAIR_EXISTING}" '
+    if $repair == "1" or $mode == "all" then
+      [.xhttp.domain // empty, .reality.domain // empty, .anytls.domain // empty][]
+    elif $mode == "xhttp" then
+      .xhttp.domain // empty
+    elif $mode == "reality" then
+      .reality.domain // empty
+    elif $mode == "anytls" then
+      .anytls.domain // empty
+    else
+      empty
+    end
+  ' "${state_file}"
+}
+
+prepare_xhttp_node() {
+  local existing existing_domain existing_uuid existing_path existing_name existing_port
+  local domain uuid path node_name port node_json other_domain
+  existing="$(jq -c '.xhttp // null' "${NEW_STATE_FILE}")"
+  existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
+  domain="${XHTTP_DOMAIN:-${existing_domain}}"
+  validate_domain "${domain}" || die "XHTTP 域名格式不合法：${domain}"
+
+  other_domain="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
+  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 REALITY 不能使用同一个域名。"
+  other_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
+  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 AnyTLS 不能使用同一个域名。"
+
+  existing_uuid="$(jq -r 'if . == null then empty else .uuid // empty end' <<<"${existing}")"
+  existing_path="$(jq -r 'if . == null then empty else .path // empty end' <<<"${existing}")"
+  existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
+  existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
+
+  if [[ -n "${existing_uuid}" ]]; then
+    [[ -z "${XHTTP_UUID}" || "${XHTTP_UUID}" == "${existing_uuid}" ]] \
+      || die "XHTTP 已存在，不能直接更改 UUID。"
+    uuid="${existing_uuid}"
+  else
+    uuid="${XHTTP_UUID:-$(xray uuid)}"
+  fi
+  validate_uuid "${uuid}" || die "XHTTP UUID 格式不合法：${uuid}"
+
+  if [[ -n "${existing_path}" ]]; then
+    if [[ -n "${XHTTP_PATH}" ]]; then
+      path="$(normalize_xhttp_path "${XHTTP_PATH}")" || die "XHTTP 路径格式不合法。"
+      [[ "${path}" == "${existing_path}" ]] || die "XHTTP 已存在，不能直接更改路径。"
+    fi
+    path="${existing_path}"
+  else
+    if [[ -n "${XHTTP_PATH}" ]]; then
+      path="$(normalize_xhttp_path "${XHTTP_PATH}")" || die "XHTTP 路径格式不合法。"
+    else
+      path="/$(openssl rand -hex 16)/"
+    fi
+  fi
+
+  port="${existing_port}"
+  if [[ "${port}" == "0" ]]; then
+    port="${XHTTP_PORT}"
+  fi
+  if [[ "${existing_port}" != "0" && "${XHTTP_PORT_EXPLICIT}" == "1" && "${XHTTP_PORT}" != "${existing_port}" ]]; then
+    die "XHTTP 已使用端口 ${existing_port}，不能直接改为 ${XHTTP_PORT}；请先迁移节点。"
+  fi
+  validate_port "${port}" || die "XHTTP 端口不合法：${port}"
+  node_name="${existing_name:-XHTTP-$(site_brand "${domain}")}"
+
+  node_json="$(prepare_xhttp_vless_encryption "$(jq -n \
+    --arg domain "${domain}" \
+    --arg uuid "${uuid}" \
+    --arg path "${path}" \
+    --arg node_name "${node_name}" \
+    --argjson port "${port}" \
+    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:"packet-up", site_variant:1}')")"
+  set_new_state_node "xhttp" "${node_json}"
+}
+
+prepare_reality_node() {
+  local existing existing_domain existing_uuid existing_name existing_port existing_private
+  local existing_public existing_short domain uuid node_name port private_key public_key short_id node_json other_domain key_lines
+  existing="$(jq -c '.reality // null' "${NEW_STATE_FILE}")"
+  existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
+  domain="${REALITY_DOMAIN:-${existing_domain}}"
+  validate_domain "${domain}" || die "REALITY 域名格式不合法：${domain}"
+
+  other_domain="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
+  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 REALITY 不能使用同一个域名。"
+  other_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
+  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "REALITY 与 AnyTLS 不能使用同一个域名。"
+
+  existing_uuid="$(jq -r 'if . == null then empty else .uuid // empty end' <<<"${existing}")"
+  existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
+  existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
+  existing_private="$(jq -r 'if . == null then empty else .private_key // empty end' <<<"${existing}")"
+  existing_public="$(jq -r 'if . == null then empty else .public_key // empty end' <<<"${existing}")"
+  existing_short="$(jq -r 'if . == null then empty else .short_id // empty end' <<<"${existing}")"
+
+  if [[ -n "${existing_uuid}" ]]; then
+    uuid="${existing_uuid}"
+    private_key="${existing_private}"
+    public_key="${existing_public}"
+    short_id="${existing_short}"
+  else
+    uuid="$(xray uuid)"
+    key_lines="$(generate_reality_keys)"
+    private_key="$(printf '%s\n' "${key_lines}" | sed -n '1p')"
+    public_key="$(printf '%s\n' "${key_lines}" | sed -n '2p')"
+    short_id="$(openssl rand -hex 8)"
+  fi
+  validate_uuid "${uuid}" || die "REALITY UUID 格式不合法。"
+  [[ "${private_key}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "REALITY 私钥格式不合法。"
+  [[ "${public_key}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "REALITY 公钥格式不合法。"
+  [[ "${short_id}" =~ ^[0-9A-Fa-f]{2,16}$ ]] \
+    || die "REALITY shortId 格式不合法。"
+  (( ${#short_id} % 2 == 0 )) || die "REALITY shortId 长度必须是偶数。"
+
+  port="${existing_port}"
+  if [[ "${port}" == "0" ]]; then
+    port="${REALITY_PORT}"
+  fi
+  if [[ "${existing_port}" != "0" && "${REALITY_PORT_EXPLICIT}" == "1" && "${REALITY_PORT}" != "${existing_port}" ]]; then
+    die "REALITY 已使用端口 ${existing_port}，不能直接改为 ${REALITY_PORT}；请先迁移节点。"
+  fi
+  validate_port "${port}" || die "REALITY 端口不合法：${port}"
+  node_name="${existing_name:-REALITY-$(site_brand "${domain}")}"
+
+  node_json="$(jq -n \
+    --arg domain "${domain}" \
+    --arg uuid "${uuid}" \
+    --arg node_name "${node_name}" \
+    --arg private_key "${private_key}" \
+    --arg public_key "${public_key}" \
+    --arg short_id "${short_id}" \
+    --argjson port "${port}" \
+    '{domain:$domain, uuid:$uuid, node_name:$node_name, private_key:$private_key, public_key:$public_key, short_id:$short_id, port:$port, flow:"xtls-rprx-vision", site_variant:2}')"
+  set_new_state_node "reality" "${node_json}"
+}
+
+prepare_anytls_node() {
+  local existing existing_domain existing_password existing_name existing_port
+  local domain password node_name port node_json other_xhttp other_reality
+  existing="$(jq -c '.anytls // null' "${NEW_STATE_FILE}")"
+  existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
+  domain="${ANYTLS_DOMAIN:-${existing_domain}}"
+  validate_domain "${domain}" || die "AnyTLS 域名格式不合法：${domain}"
+
+  other_xhttp="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
+  other_reality="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
+  [[ -z "${other_xhttp}" || "${other_xhttp}" != "${domain}" ]] || die "AnyTLS 与 XHTTP 不能使用同一个域名。"
+  [[ -z "${other_reality}" || "${other_reality}" != "${domain}" ]] || die "AnyTLS 与 REALITY 不能使用同一个域名。"
+
+  existing_password="$(jq -r 'if . == null then empty else .password // empty end' <<<"${existing}")"
+  existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
+  existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
+
+  if [[ -n "${existing_password}" ]]; then
+    [[ -z "${ANYTLS_PASSWORD}" || "${ANYTLS_PASSWORD}" == "${existing_password}" ]] \
+      || die "AnyTLS 已存在，不能直接更改密码。"
+    password="${existing_password}"
+  else
+    password="${ANYTLS_PASSWORD:-$(openssl rand -hex 24)}"
+  fi
+  [[ "${password}" =~ ^[A-Za-z0-9._~!@#%+=:-]{16,128}$ ]] || die "AnyTLS 密码格式不合法。"
+
+  port="${existing_port}"
+  if [[ "${port}" == "0" ]]; then
+    port="${ANYTLS_PORT}"
+  fi
+  if [[ "${existing_port}" != "0" && "${ANYTLS_PORT_EXPLICIT}" == "1" && "${ANYTLS_PORT}" != "${existing_port}" ]]; then
+    die "AnyTLS 已使用端口 ${existing_port}，不能直接改为 ${ANYTLS_PORT}；请先迁移节点。"
+  fi
+  validate_port "${port}" || die "AnyTLS 端口不合法：${port}"
+  node_name="${existing_name:-ANYTLS-$(site_brand "${domain}")}"
+
+  node_json="$(jq -n \
+    --arg domain "${domain}" \
+    --arg password "${password}" \
+    --arg node_name "${node_name}" \
+    --argjson port "${port}" \
+    '{domain:$domain, password:$password, node_name:$node_name, port:$port, site_variant:3}')"
+  set_new_state_node "anytls" "${node_json}"
+}
+
+render_xhttp_nginx() {
+  local node domain path port file symlink listen_line http2_line
+  node="$(jq -c '.xhttp // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  path="$(jq -r '.path' <<<"${node}")"
+  port="$(jq -r '.port' <<<"${node}")"
+  validate_domain "${domain}" || die "XHTTP 状态中的域名不合法。"
+  file="${NGINX_SITES_AVAILABLE}/proxy-stack-xhttp-${domain}.conf"
+  symlink="${NGINX_SITES_ENABLED}/proxy-stack-xhttp-${domain}.conf"
+
+  listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl;"
+  http2_line="http2 on;"
+  if ! dpkg --compare-versions "${NGINX_VER}" ge "1.25.1"; then
+    listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl http2;"
+    http2_line=""
+  fi
+
+  local tmp
+  tmp="$(mktemp "${NGINX_SITES_AVAILABLE}/.proxy-stack-xhttp.XXXXXX")"
+  cat >"${tmp}" <<NGINX_XHTTP
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${domain};
+    server_tokens off;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${ACME_ROOT};
+        default_type text/plain;
+    }
+
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
+}
+
+server {
+    ${listen_line}
+    ${http2_line}
+    server_name ${domain};
+    server_tokens off;
+
+    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    root ${WEB_ROOT}/${domain};
+    index index.html;
+    autoindex off;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+
+    error_page 404 /404.html;
+
+    location ^~ ${path} {
+        access_log off;
+        client_max_body_size 0;
+        proxy_pass http://127.0.0.1:${port};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        # stream 层会丢失真实源 IP，禁止伪造 127.0.0.1 形式的上游头部。
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Connection "";
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        proxy_socket_keepalive on;
+        proxy_intercept_errors off;
+    }
+
+    location ~* \.(?:css|js|svg|ico|png|jpg|jpeg|webp|woff2)$ {
+        try_files \$uri =404;
+        expires 7d;
+    }
+
+    location / {
+        try_files \$uri \$uri/ =404;
+    }
+
+    location = /404.html {
+        internal;
+    }
+}
+NGINX_XHTTP
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${file}"
+  ln -sfn "${file}" "${symlink}"
+  info "已写入 XHTTP Nginx 配置 ${file}"
+}
+
+render_reality_nginx() {
+  local node domain file symlink listen_line http2_line
+  node="$(jq -c '.reality // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  validate_domain "${domain}" || die "REALITY 状态中的域名不合法。"
+  file="${NGINX_SITES_AVAILABLE}/proxy-stack-reality-${domain}.conf"
+  symlink="${NGINX_SITES_ENABLED}/proxy-stack-reality-${domain}.conf"
+
+  listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl;"
+  http2_line="http2 on;"
+  if ! dpkg --compare-versions "${NGINX_VER}" ge "1.25.1"; then
+    listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl http2;"
+    http2_line=""
+  fi
+
+  local tmp
+  tmp="$(mktemp "${NGINX_SITES_AVAILABLE}/.proxy-stack-reality.XXXXXX")"
+  cat >"${tmp}" <<NGINX_REALITY
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${domain};
+    server_tokens off;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${ACME_ROOT};
+        default_type text/plain;
+    }
+
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
+}
+
+server {
+    ${listen_line}
+    ${http2_line}
+    server_name ${domain};
+    server_tokens off;
+
+    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    root ${WEB_ROOT}/${domain};
+    index index.html;
+    autoindex off;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+
+    error_page 404 /404.html;
+
+    location ~* \.(?:css|js|svg|ico|png|jpg|jpeg|webp|woff2)$ {
+        try_files \$uri =404;
+        expires 7d;
+    }
+
+    location / {
+        try_files \$uri \$uri/ =404;
+    }
+
+    location = /404.html {
+        internal;
+    }
+}
+NGINX_REALITY
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${file}"
+  ln -sfn "${file}" "${symlink}"
+  info "已写入 REALITY Nginx 配置 ${file}"
+}
+
+copy_anytls_certificates() {
+  local domain="$1"
+  local fullchain="/etc/letsencrypt/live/${domain}/fullchain.pem"
+  local privkey="/etc/letsencrypt/live/${domain}/privkey.pem"
+  [[ -s "${fullchain}" && -s "${privkey}" ]] || die "AnyTLS 证书文件不完整：${domain}"
+  install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CERT_DIR}"
+  install -m 0640 -o root -g "${SING_BOX_USER}" "${fullchain}" "${SING_BOX_CERT_FILE}"
+  install -m 0640 -o root -g "${SING_BOX_USER}" "${privkey}" "${SING_BOX_KEY_FILE}"
+}
+
+render_anytls_http_site() {
+  local node domain file symlink tmp
+  node="$(jq -c '.anytls // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  validate_domain "${domain}" || die "AnyTLS 状态中的域名不合法。"
+  file="${NGINX_SITES_AVAILABLE}/proxy-stack-anytls-${domain}.conf"
+  symlink="${NGINX_SITES_ENABLED}/proxy-stack-anytls-${domain}.conf"
+
+  tmp="$(mktemp "${NGINX_SITES_AVAILABLE}/.proxy-stack-anytls.XXXXXX")"
+  cat >"${tmp}" <<NGINX_ANYTLS_HTTP
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${domain};
+    server_tokens off;
+
+    root ${WEB_ROOT}/${domain};
+    index index.html;
+    autoindex off;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+
+    error_page 404 /404.html;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${ACME_ROOT};
+        default_type text/plain;
+    }
+
+    location ~* \.(?:css|js|svg|ico|png|jpg|jpeg|webp|woff2)$ {
+        try_files \$uri =404;
+        expires 7d;
+    }
+
+    location / {
+        try_files \$uri \$uri/ =404;
+    }
+
+    location = /404.html {
+        internal;
+    }
+}
+NGINX_ANYTLS_HTTP
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${file}"
+  ln -sfn "${file}" "${symlink}"
+  info "已写入 AnyTLS HTTP 站点 ${file}"
+}
+
+render_default_https_site() {
+  local domain file symlink tmp listen_line http2_line
+  domain="$(jq -r '
+    if .xhttp != null then .xhttp.domain
+    elif .reality != null then .reality.domain
+    elif .anytls != null then .anytls.domain
+    else empty end
+  ' "${NEW_STATE_FILE}")"
+  [[ -n "${domain}" ]] || return 0
+  validate_domain "${domain}" || die "默认 HTTPS 站点域名不合法：${domain}"
+
+  file="${NGINX_SITES_AVAILABLE}/proxy-stack-default.conf"
+  symlink="${NGINX_SITES_ENABLED}/proxy-stack-default.conf"
+  listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl default_server;"
+  http2_line="http2 on;"
+  if ! dpkg --compare-versions "${NGINX_VER}" ge "1.25.1"; then
+    listen_line="listen 127.0.0.1:${NGINX_HTTPS_PORT} ssl default_server http2;"
+    http2_line=""
+  fi
+
+  tmp="$(mktemp "${NGINX_SITES_AVAILABLE}/.proxy-stack-default.XXXXXX")"
+  cat >"${tmp}" <<NGINX_DEFAULT
+server {
+    ${listen_line}
+    ${http2_line}
+    server_name _;
+    server_tokens off;
+
+    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    root ${WEB_ROOT}/${domain};
+    index index.html;
+    autoindex off;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+
+    error_page 404 /404.html;
+    location / {
+        try_files \$uri \$uri/ =404;
+    }
+    location = /404.html {
+        internal;
+    }
+}
+NGINX_DEFAULT
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${file}"
+  ln -sfn "${file}" "${symlink}"
+  info "已写入默认 HTTPS 伪装站 ${file}"
+}
+
+build_anytls_config_json() {
+  local domain="$1"
+  local password="$2"
+  local port="$3"
+  local cert="$4"
+  local key="$5"
+  jq -n \
+    --arg domain "${domain}" \
+    --arg password "${password}" \
+    --argjson port "${port}" \
+    --arg cert "${cert}" \
+    --arg key "${key}" \
+    '{
+      log: {level: "warn", timestamp: true},
+      inbounds: [{
+        type: "anytls",
+        tag: "anytls-in",
+        listen: "127.0.0.1",
+        listen_port: $port,
+        users: [{name: "anytls", password: $password}],
+        tls: {
+          enabled: true,
+          server_name: $domain,
+          certificate_path: $cert,
+          key_path: $key,
+          alpn: ["h2", "http/1.1"]
+        }
+      }],
+      outbounds: [{type: "direct", tag: "direct"}],
+      route: {final: "direct"}
+    }'
+}
+
+render_anytls_config() {
+  local node domain password port tmp
+  node="$(jq -c '.anytls // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  port="$(jq -r '.port' <<<"${node}")"
+  validate_domain "${domain}" || die "AnyTLS 状态中的域名不合法。"
+  validate_port "${port}" || die "AnyTLS 状态中的端口不合法。"
+
+  install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CONFIG_DIR}"
+  tmp="$(mktemp "${SING_BOX_CONFIG_DIR}/.anytls.XXXXXX")"
+  build_anytls_config_json "${domain}" "${password}" "${port}" \
+    "${SING_BOX_CERT_FILE}" "${SING_BOX_KEY_FILE}" >"${tmp}"
+  install -m 0640 -o root -g "${SING_BOX_USER}" "${tmp}" "${SING_BOX_CONFIG}"
+  rm -f "${tmp}"
+}
+
+write_sing_box_service() {
+  local service_dir tmp
+  service_dir="${SING_BOX_SERVICE_FILE%/*}"
+  install -d -m 0755 "${service_dir}"
+  tmp="$(mktemp "${service_dir}/.sing-box-anytls.XXXXXX")"
+  cat >"${tmp}" <<SING_BOX_SERVICE
+[Unit]
+Description=sing-box AnyTLS proxy for the Nginx proxy stack
+After=network-online.target nss-lookup.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=${SING_BOX_USER}
+Group=${SING_BOX_USER}
+ExecStart=${SING_BOX_BIN} run -c ${SING_BOX_CONFIG}
+Restart=on-failure
+RestartSec=2s
+RestartPreventExitStatus=23
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+UMask=0077
+LimitNPROC=10000
+LimitNOFILE=1000000
+
+[Install]
+WantedBy=multi-user.target
+SING_BOX_SERVICE
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${SING_BOX_SERVICE_FILE}"
+}
+
+write_anytls_client() {
+  local node domain password node_name file uri_file node_name_yaml password_yaml
+  local password_encoded node_name_encoded uri
+  node="$(jq -c '.anytls // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  file="${CLIENT_DIR}/anytls-${domain}.yaml"
+  uri_file="${CLIENT_DIR}/anytls-${domain}.uri"
+  node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
+  password_yaml="$(jq -Rn --arg v "${password}" '$v')"
+
+  local tmp
+  tmp="$(mktemp "${CLIENT_DIR}/.anytls.XXXXXX")"
+  cat >"${tmp}" <<CLIENT_ANYTLS
+proxies:
+  - name: ${node_name_yaml}
+    type: anytls
+    server: ${domain}
+    port: 443
+    password: ${password_yaml}
+    udp: true
+    client-fingerprint: chrome
+    sni: ${domain}
+    alpn:
+      - h2
+      - http/1.1
+    idle-session-check-interval: 30
+    idle-session-timeout: 30
+    min-idle-session: 0
+    skip-cert-verify: false
+CLIENT_ANYTLS
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
+
+  password_encoded="$(printf '%s' "${password}" | jq -sRr @uri)"
+  node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
+  uri="anytls://${password_encoded}@${domain}:443?security=tls&sni=${domain}&fp=chrome#${node_name_encoded}"
+  tmp="$(mktemp "${CLIENT_DIR}/.anytls-uri.XXXXXX")"
+  printf '%s\n' "${uri}" >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${uri_file}"
+}
+
+write_xhttp_client() {
+  local node domain uuid path node_name file uri_file node_name_yaml node_name_encoded path_encoded uri
+  local vless_encryption encryption_yaml encryption_encoded
+  node="$(jq -c '.xhttp // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  uuid="$(jq -r '.uuid' <<<"${node}")"
+  path="$(jq -r '.path' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  file="${CLIENT_DIR}/xhttp-${domain}.yaml"
+  uri_file="${CLIENT_DIR}/xhttp-${domain}.uri"
+  node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
+  vless_encryption="$(jq -r '.encryption // empty' <<<"${node}")"
+  encryption_yaml=""
+  if [[ -n "${vless_encryption}" ]]; then
+    encryption_yaml="encryption: ${vless_encryption}"
+  fi
+
+  local tmp
+  tmp="$(mktemp "${CLIENT_DIR}/.xhttp.XXXXXX")"
+  cat >"${tmp}" <<CLIENT_XHTTP
+proxies:
+  - name: ${node_name_yaml}
+    type: vless
+    server: ${domain}
+    port: 443
+    uuid: ${uuid}
+    ${encryption_yaml}
+    udp: true
+    tls: true
+    servername: ${domain}
+    network: xhttp
+    client-fingerprint: chrome
+    alpn:
+      - h2
+    xhttp-opts:
+      host: ${domain}
+      path: ${path}
+      mode: packet-up
+      reuse-settings:
+        max-connections: "1"
+        h-max-reusable-secs: "300"
+        h-max-request-times: "1000"
+        h-keep-alive-period: 30
+CLIENT_XHTTP
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
+
+  node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
+  path_encoded="$(printf '%s' "${path}" | jq -sRr @uri)"
+  encryption_encoded="$(printf '%s' "${vless_encryption:-none}" | jq -sRr @uri)"
+  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=tls&sni=${domain}&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2#${node_name_encoded}"
+  tmp="$(mktemp "${CLIENT_DIR}/.xhttp-uri.XXXXXX")"
+  printf '%s\n' "${uri}" >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${uri_file}"
+}
+
+write_reality_client() {
+  local node domain uuid node_name public_key short_id flow file uri_file node_name_yaml node_name_encoded uri
+  node="$(jq -c '.reality // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  uuid="$(jq -r '.uuid' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  public_key="$(jq -r '.public_key' <<<"${node}")"
+  short_id="$(jq -r '.short_id' <<<"${node}")"
+  flow="$(jq -r '.flow' <<<"${node}")"
+  file="${CLIENT_DIR}/reality-${domain}.yaml"
+  uri_file="${CLIENT_DIR}/reality-${domain}.uri"
+  node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
+
+  local tmp
+  tmp="$(mktemp "${CLIENT_DIR}/.reality.XXXXXX")"
+  cat >"${tmp}" <<CLIENT_REALITY
+proxies:
+  - name: ${node_name_yaml}
+    type: vless
+    server: ${domain}
+    port: 443
+    uuid: ${uuid}
+    udp: true
+    tls: true
+    flow: ${flow}
+    servername: ${domain}
+    network: tcp
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: ${public_key}
+      short-id: ${short_id}
+      support-x25519mlkem768: true
+CLIENT_REALITY
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
+
+  node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
+  uri="vless://${uuid}@${domain}:443?encryption=none&flow=${flow}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&type=tcp#${node_name_encoded}"
+  tmp="$(mktemp "${CLIENT_DIR}/.reality-uri.XXXXXX")"
+  printf '%s\n' "${uri}" >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${uri_file}"
+}
+
+deploy_state_nodes() {
+  local xhttp_domain reality_domain anytls_domain node variant
+  if jq -e '.xhttp != null' "${NEW_STATE_FILE}" >/dev/null && protocol_is_requested xhttp; then
+    xhttp_domain="$(jq -r '.xhttp.domain' "${NEW_STATE_FILE}")"
+    node="$(jq -c '.xhttp' "${NEW_STATE_FILE}")"
+    variant="$(jq -r '.site_variant // 1' <<<"${node}")"
+    ensure_certificate "${xhttp_domain}"
+    ensure_static_site "${xhttp_domain}" "${variant}"
+    render_xhttp_nginx
+    write_xhttp_client
+  fi
+
+  if jq -e '.reality != null' "${NEW_STATE_FILE}" >/dev/null && protocol_is_requested reality; then
+    reality_domain="$(jq -r '.reality.domain' "${NEW_STATE_FILE}")"
+    node="$(jq -c '.reality' "${NEW_STATE_FILE}")"
+    variant="$(jq -r '.site_variant // 2' <<<"${node}")"
+    ensure_certificate "${reality_domain}"
+    ensure_static_site "${reality_domain}" "${variant}"
+    render_reality_nginx
+    write_reality_client
+  fi
+
+  if jq -e '.anytls != null' "${NEW_STATE_FILE}" >/dev/null && protocol_is_requested anytls; then
+    anytls_domain="$(jq -r '.anytls.domain' "${NEW_STATE_FILE}")"
+    node="$(jq -c '.anytls' "${NEW_STATE_FILE}")"
+    variant="$(jq -r '.site_variant // 3' <<<"${node}")"
+    ensure_certificate "${anytls_domain}"
+    ensure_static_site "${anytls_domain}" "${variant}"
+    copy_anytls_certificates "${anytls_domain}"
+    render_anytls_http_site
+    render_anytls_config
+    write_sing_box_service
+    write_anytls_client
+  fi
+}
+
+build_xray_config_json() {
+  local state_file="$1"
+  jq -n --slurpfile state "${state_file}" --arg https_port "${NGINX_HTTPS_PORT}" --arg min_client_ver "${REALITY_MIN_CLIENT_VER}" '
+    ($state[0]) as $s |
+    {
+      log: {loglevel: "warning"},
+      inbounds: [
+        ($s.xhttp | select(. != null) | {
+          tag: "xhttp-in",
+          listen: "127.0.0.1",
+          port: .port,
+          protocol: "vless",
+          settings: {
+            clients: [{id: .uuid, flow: ""}],
+            decryption: (.decryption // "none")
+          },
+          streamSettings: {
+            network: "xhttp",
+            security: "none",
+            xhttpSettings: {
+              path: .path,
+              mode: "packet-up"
+            }
+          }
+        }),
+        ($s.reality | select(. != null) | {
+          tag: "reality-in",
+          listen: "127.0.0.1",
+          port: .port,
+          protocol: "vless",
+          settings: {
+            clients: [{id: .uuid, flow: .flow}],
+            decryption: "none"
+          },
+          streamSettings: {
+            network: "tcp",
+            security: "reality",
+            realitySettings: {
+              dest: ("127.0.0.1:" + $https_port),
+              serverNames: [.domain],
+              privateKey: .private_key,
+              minClientVer: $min_client_ver,
+              shortIds: [.short_id],
+              spiderX: "/",
+              show: false
+            }
+          }
+        })
+      ],
+      outbounds: [
+        {protocol: "freedom", tag: "direct"},
+        {protocol: "blackhole", tag: "blocked"}
+      ]
+    }
+  '
+}
+
+render_xray_config() {
+  local tmp
+  tmp="$(mktemp /usr/local/etc/xray/.proxy-stack.XXXXXX)"
+  build_xray_config_json "${NEW_STATE_FILE}" >"${tmp}"
+  install -m 0640 -o root -g "${XRAY_USER}" "${tmp}" "${XRAY_CONFIG}"
+  rm -f "${tmp}"
+}
+
+write_xray_service() {
+  local service_dir tmp
+  service_dir="${XRAY_SERVICE_FILE%/*}"
+  install -d -m 0755 "${service_dir}"
+  tmp="$(mktemp "${service_dir}/.xray-proxy-stack.XXXXXX")"
+  cat >"${tmp}" <<XRAY_SERVICE
+[Unit]
+Description=Xray proxy stack for XHTTP and REALITY
+After=network-online.target nss-lookup.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=${XRAY_USER}
+Group=${XRAY_USER}
+ExecStart=/usr/local/bin/xray run -config ${XRAY_CONFIG}
+Restart=on-failure
+RestartSec=2s
+RestartPreventExitStatus=23
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+LimitNPROC=10000
+LimitNOFILE=1000000
+
+[Install]
+WantedBy=multi-user.target
+XRAY_SERVICE
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${XRAY_SERVICE_FILE}"
+}
+
+render_stream_config() {
+  local xhttp_domain reality_domain anytls_domain reality_port anytls_port tmp
+  xhttp_domain="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
+  reality_domain="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
+  anytls_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
+  reality_port="$(jq -r '.reality.port // empty' "${NEW_STATE_FILE}")"
+  anytls_port="$(jq -r '.anytls.port // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${xhttp_domain}${reality_domain}${anytls_domain}" ]] || die "没有可部署的节点状态。"
+  if [[ -n "${xhttp_domain}" ]]; then
+    validate_domain "${xhttp_domain}" || die "XHTTP 状态中的域名不合法。"
+  fi
+  if [[ -n "${reality_domain}" ]]; then
+    validate_domain "${reality_domain}" || die "REALITY 状态中的域名不合法。"
+    validate_port "${reality_port}" || die "REALITY 状态中的端口不合法。"
+  fi
+  if [[ -n "${anytls_domain}" ]]; then
+    validate_domain "${anytls_domain}" || die "AnyTLS 状态中的域名不合法。"
+    validate_port "${anytls_port}" || die "AnyTLS 状态中的端口不合法。"
+  fi
+
+  install -d -m 0755 "${NGINX_STREAM_DIR}"
+  tmp="$(mktemp "${NGINX_STREAM_DIR}/.stream.XXXXXX")"
+  {
+    printf 'stream {\n'
+    printf "    map \$ssl_preread_server_name \$tls_backend {\n"
+    if [[ -n "${xhttp_domain}" ]]; then
+      printf '        %s 127.0.0.1:%s;\n' "${xhttp_domain}" "${NGINX_HTTPS_PORT}"
+    fi
+    if [[ -n "${reality_domain}" ]]; then
+      printf '        %s 127.0.0.1:%s;\n' "${reality_domain}" "${reality_port}"
+    fi
+    if [[ -n "${anytls_domain}" ]]; then
+      printf '        %s 127.0.0.1:%s;\n' "${anytls_domain}" "${anytls_port}"
+    fi
+    cat <<STREAM_REST
+        default 127.0.0.1:${NGINX_HTTPS_PORT};
+    }
+
+    server {
+        listen 443;
+        listen [::]:443;
+
+        ssl_preread on;
+        proxy_connect_timeout 5s;
+        proxy_timeout 1h;
+        proxy_pass \$tls_backend;
+    }
+}
+STREAM_REST
+  } >"${tmp}"
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${NGINX_STREAM_FILE}"
+  info "已写入 SNI 分流配置 ${NGINX_STREAM_FILE}"
+}
+
+ensure_stream_include() {
+  local include_line='include /etc/nginx/proxy-stack/stream.conf;'
+  if grep -Fq "${include_line}" "${NGINX_CONF}"; then
+    return
+  fi
+
+  cp -a "${NGINX_CONF}" "${BACKUP_DIR}/nginx/nginx.conf.before-include"
+  {
+    printf '\n# BEGIN proxy-stack managed stream include\n'
+    printf '%s\n' "${include_line}"
+    printf '# END proxy-stack managed stream include\n'
+  } >>"${NGINX_CONF}"
+  info "已将 stream 配置加入 ${NGINX_CONF}"
+}
+
+install_certbot_hook() {
+  install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+  cat >"${CERT_HOOK}" <<CERT_HOOK_BODY
+#!/usr/bin/env bash
+set -euo pipefail
+nginx -t
+systemctl reload nginx
+if [[ -f "${STATE_FILE}" ]]; then
+  domain="\$(jq -r '.anytls.domain // empty' "${STATE_FILE}" 2>/dev/null || true)"
+  if [[ -n "\${domain}" && -s "/etc/letsencrypt/live/\${domain}/fullchain.pem" ]]; then
+    install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CERT_DIR}"
+    install -m 0640 -o root -g "${SING_BOX_USER}" \
+      "/etc/letsencrypt/live/\${domain}/fullchain.pem" "${SING_BOX_CERT_FILE}"
+    install -m 0640 -o root -g "${SING_BOX_USER}" \
+      "/etc/letsencrypt/live/\${domain}/privkey.pem" "${SING_BOX_KEY_FILE}"
+    if ! systemctl try-restart "${SING_BOX_SERVICE_NAME}.service"; then
+      echo "警告：AnyTLS 证书已更新，但 sing-box 重启失败。" >&2
+      exit 1
+    fi
+  fi
+fi
+CERT_HOOK_BODY
+  chmod 0755 "${CERT_HOOK}"
+  systemctl enable --now certbot.timer
+}
+
+test_generated_configs() {
+  if jq -e '.xhttp != null or .reality != null' "${NEW_STATE_FILE}" >/dev/null; then
+    info "校验 Xray 配置"
+    /usr/local/bin/xray run -test -config "${XRAY_CONFIG}" || die "Xray 配置校验失败。"
+  fi
+
+  if jq -e '.anytls != null' "${NEW_STATE_FILE}" >/dev/null; then
+    info "校验 sing-box AnyTLS 配置"
+    "${SING_BOX_BIN}" check -c "${SING_BOX_CONFIG}" || die "sing-box 配置校验失败。"
+  fi
+
+  info "校验 Nginx 配置"
+  nginx -t || die "Nginx 配置校验失败。备份位于 ${BACKUP_DIR}"
+}
+
+activate_services() {
+  local state_file="$1"
+  systemctl daemon-reload
+
+  if jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null; then
+    systemctl enable "${XRAY_SERVICE_NAME}.service"
+    systemctl restart "${XRAY_SERVICE_NAME}.service"
+  else
+    systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  fi
+
+  if jq -e '.anytls != null' "${state_file}" >/dev/null; then
+    systemctl enable "${SING_BOX_SERVICE_NAME}.service"
+    systemctl restart "${SING_BOX_SERVICE_NAME}.service"
+  else
+    systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  fi
+
+  nginx -t
+  systemctl reload nginx
+
+  systemctl is-active --quiet nginx || die "Nginx 未能正常运行。"
+  if jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null; then
+    systemctl is-active --quiet "${XRAY_SERVICE_NAME}.service" \
+      || die "Xray 未能正常运行，请检查 journalctl -u ${XRAY_SERVICE_NAME}。"
+  fi
+  if jq -e '.anytls != null' "${state_file}" >/dev/null; then
+    systemctl is-active --quiet "${SING_BOX_SERVICE_NAME}.service" \
+      || die "sing-box AnyTLS 未能正常运行，请检查 journalctl -u ${SING_BOX_SERVICE_NAME}。"
+  fi
+}
+
+show_nodes() {
+  require_root
+  if [[ ! -f "${STATE_FILE}" ]]; then
+    echo "尚未部署 XHTTP、REALITY 或 AnyTLS。"
+    return
+  fi
+  command -v jq >/dev/null 2>&1 || die "未安装 jq，无法读取状态文件。"
+
+  echo "================ 全部节点信息 ================"
+
+  if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
+    local xhttp_domain xhttp_uuid xhttp_path xhttp_name xhttp_port cert_file
+    xhttp_domain="$(jq -r '.xhttp.domain' "${STATE_FILE}")"
+    xhttp_uuid="$(jq -r '.xhttp.uuid' "${STATE_FILE}")"
+    xhttp_path="$(jq -r '.xhttp.path' "${STATE_FILE}")"
+    xhttp_name="$(jq -r '.xhttp.node_name' "${STATE_FILE}")"
+    xhttp_port="$(jq -r '.xhttp.port' "${STATE_FILE}")"
+    cert_file="/etc/letsencrypt/live/${xhttp_domain}/fullchain.pem"
+
+    echo
+    echo "---------- XHTTP ----------"
+    echo "名称:          ${xhttp_name}"
+    echo "域名:          ${xhttp_domain}"
+    echo "公网端口:      443"
+    echo "传输协议:      XHTTP packet-up"
+    if [[ -n "$(jq -r '.xhttp.encryption // empty' "${STATE_FILE}")" ]]; then
+      xhttp_auth="$(jq -r '.xhttp.vless_auth // "mlkem"' "${STATE_FILE}")"
+      echo "VLESS 加密: 已启用（认证：${xhttp_auth}）"
+      echo "Encryption: $(jq -r '.xhttp.encryption' "${STATE_FILE}")"
+      echo "Decryption: $(jq -r '.xhttp.decryption' "${STATE_FILE}")"
+    else
+      echo "VLESS 加密: 未启用（decryption: none，仅依赖 TLS）"
+    fi
+    echo "UUID:          ${xhttp_uuid}"
+    echo "路径:          ${xhttp_path}"
+    echo "SNI:           ${xhttp_domain}"
+    echo "ALPN:          h2"
+    echo "内部端口:      127.0.0.1:${xhttp_port}"
+    if [[ -f "${cert_file}" ]]; then
+      echo "证书到期:      $(openssl x509 -in "${cert_file}" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
+    fi
+    echo "客户端 YAML:   ${CLIENT_DIR}/xhttp-${xhttp_domain}.yaml"
+    echo "VLESS URI:     $(cat "${CLIENT_DIR}/xhttp-${xhttp_domain}.uri" 2>/dev/null || true)"
+  else
+    echo
+    echo "---------- XHTTP ----------"
+    echo "未安装"
+  fi
+
+  if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
+    local reality_domain reality_uuid reality_name reality_port reality_public reality_short reality_flow cert_file
+    reality_domain="$(jq -r '.reality.domain' "${STATE_FILE}")"
+    reality_uuid="$(jq -r '.reality.uuid' "${STATE_FILE}")"
+    reality_name="$(jq -r '.reality.node_name' "${STATE_FILE}")"
+    reality_port="$(jq -r '.reality.port' "${STATE_FILE}")"
+    reality_public="$(jq -r '.reality.public_key' "${STATE_FILE}")"
+    reality_short="$(jq -r '.reality.short_id' "${STATE_FILE}")"
+    reality_flow="$(jq -r '.reality.flow' "${STATE_FILE}")"
+    cert_file="/etc/letsencrypt/live/${reality_domain}/fullchain.pem"
+
+    echo
+    echo "---------- REALITY ----------"
+    echo "名称:          ${reality_name}"
+    echo "域名:          ${reality_domain}"
+    echo "公网端口:      443"
+    echo "传输协议:      VLESS TCP + REALITY"
+    echo "UUID:          ${reality_uuid}"
+    echo "Flow:          ${reality_flow}"
+    echo "SNI:           ${reality_domain}"
+    echo "公钥:          ${reality_public}"
+    echo "ShortId:       ${reality_short}"
+    echo "内部端口:      127.0.0.1:${reality_port}"
+    if [[ -f "${cert_file}" ]]; then
+      echo "证书到期:      $(openssl x509 -in "${cert_file}" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
+    fi
+    echo "客户端 YAML:   ${CLIENT_DIR}/reality-${reality_domain}.yaml"
+    echo "VLESS URI:     $(cat "${CLIENT_DIR}/reality-${reality_domain}.uri" 2>/dev/null || true)"
+  else
+    echo
+    echo "---------- REALITY ----------"
+    echo "未安装"
+  fi
+
+  if jq -e '.anytls != null' "${STATE_FILE}" >/dev/null; then
+    local anytls_domain anytls_name anytls_port anytls_password cert_file
+    anytls_domain="$(jq -r '.anytls.domain' "${STATE_FILE}")"
+    anytls_name="$(jq -r '.anytls.node_name' "${STATE_FILE}")"
+    anytls_port="$(jq -r '.anytls.port' "${STATE_FILE}")"
+    anytls_password="$(jq -r '.anytls.password' "${STATE_FILE}")"
+    cert_file="/etc/letsencrypt/live/${anytls_domain}/fullchain.pem"
+
+    echo
+    echo "---------- ANYTLS ----------"
+    echo "名称:          ${anytls_name}"
+    echo "域名:          ${anytls_domain}"
+    echo "公网端口:      443"
+    echo "传输协议:      AnyTLS over TLS"
+    echo "密码:          ${anytls_password}"
+    echo "SNI:           ${anytls_domain}"
+    echo "ALPN:          h2, http/1.1"
+    echo "内部端口:      127.0.0.1:${anytls_port}"
+    if [[ -f "${cert_file}" ]]; then
+      echo "证书到期:      $(openssl x509 -in "${cert_file}" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
+    fi
+    echo "客户端 YAML:   ${CLIENT_DIR}/anytls-${anytls_domain}.yaml"
+    echo "ANYTLS URI:    $(cat "${CLIENT_DIR}/anytls-${anytls_domain}.uri" 2>/dev/null || true)"
+    echo "回落说明:      sing-box 当前不支持 HTTPS 回落，仅提供 HTTP 静态站"
+  else
+    echo
+    echo "---------- ANYTLS ----------"
+    echo "未安装"
+  fi
+
+  echo
+  echo "服务状态:      xray-proxy-stack=$(systemctl is-active "${XRAY_SERVICE_NAME}.service" 2>/dev/null || true)"
+  echo "               sing-box-anytls=$(systemctl is-active "${SING_BOX_SERVICE_NAME}.service" 2>/dev/null || true)"
+  echo "=============================================="
+}
+
+install_shortcut() {
+  local source_script="${SCRIPT_PATH}"
+  local source_lib="${SCRIPT_DIR}/lib/static-site.sh"
+  local target_script="${CLI_INSTALL_DIR}/deploy-nginx-proxy-stack.sh"
+  local target_lib="${CLI_INSTALL_DIR}/lib/static-site.sh"
+
+  [[ -f "${source_lib}" ]] || { warn "找不到静态站模块：${source_lib}"; return 1; }
+  install -d -m 0755 "${CLI_INSTALL_DIR}" "${CLI_INSTALL_DIR}/lib" "$(dirname "${CLI_BIN}")" || return 1
+  if [[ "$(readlink -f "${source_script}" 2>/dev/null || printf '%s' "${source_script}")" != \
+        "$(readlink -f "${target_script}" 2>/dev/null || printf '%s' "${target_script}")" ]]; then
+    install -m 0755 "${source_script}" "${target_script}" || return 1
+  fi
+  if [[ "$(readlink -f "${source_lib}" 2>/dev/null || printf '%s' "${source_lib}")" != \
+        "$(readlink -f "${target_lib}" 2>/dev/null || printf '%s' "${target_lib}")" ]]; then
+    install -m 0644 "${source_lib}" "${target_lib}" || return 1
+  fi
+
+  local wrapper_tmp wrapper_dir
+  wrapper_dir="$(dirname "${CLI_BIN}")"
+  wrapper_tmp="$(mktemp "${wrapper_dir}/.${CLI_NAME}.XXXXXX")"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -euo pipefail\n'
+    printf 'exec bash %q "$@"\n' "${target_script}"
+  } >"${wrapper_tmp}" || { rm -f "${wrapper_tmp}"; return 1; }
+  chmod 0755 "${wrapper_tmp}" || { rm -f "${wrapper_tmp}"; return 1; }
+  mv -f "${wrapper_tmp}" "${CLI_BIN}" || { rm -f "${wrapper_tmp}"; return 1; }
+  info "快捷命令已安装：${CLI_BIN}"
+  info "使用示例：sudo ${CLI_NAME} status"
+}
+
+refresh_client_files_from_state() {
+  local previous_new_state="${NEW_STATE_FILE}"
+  install -d -m 0700 "${CLIENT_DIR}"
+  NEW_STATE_FILE="${STATE_FILE}"
+  write_xhttp_client
+  write_reality_client
+  write_anytls_client
+  NEW_STATE_FILE="${previous_new_state}"
+}
+
+export_clash_content() {
+  local -a files=()
+  local file
+  for file in "${CLIENT_DIR}"/xhttp-*.yaml "${CLIENT_DIR}"/reality-*.yaml "${CLIENT_DIR}"/anytls-*.yaml; do
+    [[ -f "${file}" ]] && files+=("${file}")
+  done
+  if ((${#files[@]} == 0)); then
+    printf 'proxies: []\n'
+    return
+  fi
+  printf 'proxies:\n'
+  for file in "${files[@]}"; do
+    sed '1{/^proxies:$/d;}' "${file}"
+  done
+}
+
+export_surge_content() {
+  local node domain uuid password node_name encryption path public_key short_id flow
+  if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
+    node="$(jq -c '.xhttp' "${STATE_FILE}")"
+    domain="$(jq -r '.domain' <<<"${node}")"
+    uuid="$(jq -r '.uuid' <<<"${node}")"
+    node_name="$(jq -r '.node_name' <<<"${node}")"
+    encryption="$(jq -r '.encryption // empty' <<<"${node}")"
+    path="$(jq -r '.path' <<<"${node}")"
+    printf '%s = vless, %s, 443, username=%s, ' "${node_name}" "${domain}" "${uuid}"
+    [[ -n "${encryption}" ]] && printf 'encryption=%s, ' "${encryption}"
+    printf 'tls=true, sni=%s, alpn=h2, client-fingerprint=chrome, xhttp=true, xhttp-path=%s, xhttp-host=%s, xhttp-mode=packet-up, xhttp-xmux-max-connections=1, xhttp-xmux-max-reusable-secs=300, xhttp-xmux-max-request-times=1000, xhttp-xmux-keep-alive=30\n' \
+      "${domain}" "${path}" "${domain}"
+  fi
+  if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
+    node="$(jq -c '.reality' "${STATE_FILE}")"
+    domain="$(jq -r '.domain' <<<"${node}")"
+    uuid="$(jq -r '.uuid' <<<"${node}")"
+    node_name="$(jq -r '.node_name' <<<"${node}")"
+    public_key="$(jq -r '.public_key' <<<"${node}")"
+    short_id="$(jq -r '.short_id' <<<"${node}")"
+    flow="$(jq -r '.flow' <<<"${node}")"
+    printf '%s = vless, %s, 443, username=%s, flow=%s, sni=%s, reality-public-key=%s, reality-short-id=%s, client-fingerprint=chrome\n' \
+      "${node_name}" "${domain}" "${uuid}" "${flow}" "${domain}" "${public_key}" "${short_id}"
+  fi
+  if jq -e '.anytls != null' "${STATE_FILE}" >/dev/null; then
+    node="$(jq -c '.anytls' "${STATE_FILE}")"
+    domain="$(jq -r '.domain' <<<"${node}")"
+    password="$(jq -r '.password' <<<"${node}")"
+    node_name="$(jq -r '.node_name' <<<"${node}")"
+    printf '%s = anytls, %s, 443, password=%s, sni=%s, client-fingerprint=chrome\n' \
+      "${node_name}" "${domain}" "${password}" "${domain}"
+  fi
+}
+
+export_uri_content() {
+  local file
+  for file in "${CLIENT_DIR}"/xhttp-*.uri "${CLIENT_DIR}"/reality-*.uri "${CLIENT_DIR}"/anytls-*.uri; do
+    [[ -f "${file}" ]] || continue
+    cat "${file}"
+  done
+}
+
+export_json_content() {
+  jq '{
+    generated_at: (now | todate),
+    xhttp: (if .xhttp == null then null else {
+      name: .xhttp.node_name,
+      protocol: "xhttp",
+      domain: .xhttp.domain,
+      port: 443,
+      uuid: .xhttp.uuid,
+      encryption: (.xhttp.encryption // null),
+      path: .xhttp.path,
+      mode: "packet-up",
+      alpn: ["h2"]
+    } end),
+    reality: (if .reality == null then null else {
+      name: .reality.node_name,
+      protocol: "reality",
+      domain: .reality.domain,
+      port: 443,
+      uuid: .reality.uuid,
+      flow: .reality.flow,
+      public_key: .reality.public_key,
+      short_id: .reality.short_id
+    } end),
+    anytls: (if .anytls == null then null else {
+      name: .anytls.node_name,
+      protocol: "anytls",
+      domain: .anytls.domain,
+      port: 443,
+      password: .anytls.password
+    } end)
+  }' "${STATE_FILE}"
+}
+
+export_client_config() {
+  require_root
+  [[ -f "${STATE_FILE}" ]] || die "尚未部署节点，找不到状态文件：${STATE_FILE}"
+  command -v jq >/dev/null 2>&1 || die "未安装 jq。"
+  refresh_client_files_from_state
+
+  local tmp
+  tmp="$(mktemp)"
+  case "${EXPORT_FORMAT}" in
+    clash) export_clash_content >"${tmp}" ;;
+    surge) export_surge_content >"${tmp}" ;;
+    uri) export_uri_content >"${tmp}" ;;
+    json) export_json_content >"${tmp}" ;;
+    *) rm -f "${tmp}"; die "未知导出格式：${EXPORT_FORMAT}" ;;
+  esac
+  chmod 0600 "${tmp}"
+
+  if [[ "${EXPORT_OUTPUT}" == "-" ]]; then
+    cat "${tmp}"
+    rm -f "${tmp}"
+  else
+    local output_dir
+    output_dir="$(dirname "${EXPORT_OUTPUT}")"
+    [[ -d "${output_dir}" ]] || install -d -m 0700 "${output_dir}"
+    mv -f "${tmp}" "${EXPORT_OUTPUT}"
+    chmod 0600 "${EXPORT_OUTPUT}"
+    info "客户端配置已导出到 ${EXPORT_OUTPUT}" >&2
+  fi
+}
+
+DOCTOR_FAILED=0
+DOCTOR_WARNED=0
+
+doctor_ok() {
+  printf '[OK] %s\n' "$*"
+}
+
+doctor_warn() {
+  DOCTOR_WARNED=$((DOCTOR_WARNED + 1))
+  printf '[WARN] %s\n' "$*"
+}
+
+doctor_fail() {
+  DOCTOR_FAILED=$((DOCTOR_FAILED + 1))
+  printf '[FAIL] %s\n' "$*" >&2
+}
+
+doctor_command() {
+  local command_name="$1"
+  if command -v "${command_name}" >/dev/null 2>&1; then
+    doctor_ok "命令可用：${command_name}"
+  else
+    doctor_fail "缺少命令：${command_name}"
+  fi
+}
+
+doctor_certificate() {
+  local protocol="$1"
+  local domain="$2"
+  local cert="/etc/letsencrypt/live/${domain}/fullchain.pem"
+  local key="/etc/letsencrypt/live/${domain}/privkey.pem"
+  if certificate_is_usable "${cert}" "${key}" "${domain}" "${CERT_MIN_VALID_DAYS}"; then
+    doctor_ok "${protocol} 证书有效且剩余时间大于 ${CERT_MIN_VALID_DAYS} 天：${domain}"
+  elif certificate_is_usable "${cert}" "${key}" "${domain}" 0; then
+    doctor_warn "${protocol} 证书将在 ${CERT_MIN_VALID_DAYS} 天内到期：${domain}"
+  else
+    doctor_fail "${protocol} 证书无效、过期或与私钥不匹配：${domain}"
+  fi
+}
+
+doctor_http_route() {
+  local domain="$1"
+  local code
+  code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+    -H "Host: ${domain}" \
+    "http://127.0.0.1/.well-known/acme-challenge/doctor-check" 2>/dev/null || true)"
+  if [[ -n "${code}" && "${code}" != "000" ]]; then
+    doctor_ok "HTTP/80 ACME 路由可达：${domain}（HTTP ${code}）"
+  else
+    doctor_fail "HTTP/80 ACME 路由不可达：${domain}"
+  fi
+}
+
+doctor_https_fallback() {
+  local protocol="$1"
+  local domain="$2"
+  local code
+  code="$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' \
+    --resolve "${domain}:443:127.0.0.1" \
+    "https://${domain}/" 2>/dev/null || true)"
+  if [[ "${code}" =~ ^[23][0-9][0-9]$ ]]; then
+    doctor_ok "${protocol} HTTPS 回落正常：${domain}（HTTP ${code}）"
+  else
+    doctor_fail "${protocol} HTTPS 回落异常：${domain}（HTTP ${code:-000}）"
+  fi
+}
+
+show_doctor() {
+  require_root
+  local tmpdir domain
+  tmpdir="$(mktemp -d)"
+  DOCTOR_FAILED=0
+  DOCTOR_WARNED=0
+
+  echo "================ Proxy Stack Doctor ================"
+  local cmd
+  for cmd in jq openssl curl nginx systemctl certbot; do
+    doctor_command "${cmd}"
+  done
+
+  if [[ ! -f "${STATE_FILE}" ]]; then
+    doctor_fail "状态文件不存在：${STATE_FILE}"
+  elif ! jq -e '.' "${STATE_FILE}" >/dev/null 2>&1; then
+    doctor_fail "状态文件损坏：${STATE_FILE}"
+  else
+    doctor_ok "状态文件有效：${STATE_FILE}"
+  fi
+
+  if [[ "${DOCTOR_FAILED}" -eq 0 ]]; then
+    if nginx -t >"${tmpdir}/nginx.log" 2>&1; then
+      doctor_ok "Nginx 配置校验通过"
+    else
+      doctor_fail "Nginx 配置校验失败"
+      sed 's/^/       /' "${tmpdir}/nginx.log" >&2
+    fi
+
+    if jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null; then
+      if /usr/local/bin/xray run -test -config "${XRAY_CONFIG}" >"${tmpdir}/xray.log" 2>&1; then
+        doctor_ok "Xray 配置校验通过"
+      else
+        doctor_fail "Xray 配置校验失败"
+        sed 's/^/       /' "${tmpdir}/xray.log" >&2
+      fi
+      if systemctl is-active --quiet "${XRAY_SERVICE_NAME}.service"; then
+        doctor_ok "Xray 服务运行中"
+      else
+        doctor_fail "Xray 服务未运行"
+      fi
+    fi
+
+    if jq -e '.anytls != null' "${STATE_FILE}" >/dev/null; then
+      if "${SING_BOX_BIN}" check -c "${SING_BOX_CONFIG}" >"${tmpdir}/sing-box.log" 2>&1; then
+        doctor_ok "sing-box 配置校验通过"
+      else
+        doctor_fail "sing-box 配置校验失败"
+        sed 's/^/       /' "${tmpdir}/sing-box.log" >&2
+      fi
+      if systemctl is-active --quiet "${SING_BOX_SERVICE_NAME}.service"; then
+        doctor_ok "sing-box 服务运行中"
+      else
+        doctor_fail "sing-box 服务未运行"
+      fi
+    fi
+
+    if systemctl is-active --quiet nginx; then
+      doctor_ok "Nginx 服务运行中"
+    else
+      doctor_fail "Nginx 服务未运行"
+    fi
+
+    local port
+    for port in 80 443; do
+      if port_is_listening "${port}"; then
+        doctor_ok "公网端口监听正常：${port}"
+      else
+        doctor_fail "公网端口未监听：${port}"
+      fi
+    done
+    if jq -e '.xhttp != null or .reality != null or .anytls != null' "${STATE_FILE}" >/dev/null; then
+      if port_is_listening "${NGINX_HTTPS_PORT}"; then
+        doctor_ok "默认 HTTPS 伪装站端口监听正常：${NGINX_HTTPS_PORT}"
+      else
+        doctor_fail "默认 HTTPS 伪装站端口未监听：${NGINX_HTTPS_PORT}"
+      fi
+    fi
+    if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
+      if port_is_listening "${XHTTP_PORT}"; then
+        doctor_ok "XHTTP 内部端口监听正常：${XHTTP_PORT}"
+      else
+        doctor_fail "XHTTP 内部端口未监听：${XHTTP_PORT}"
+      fi
+    fi
+    if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
+      if port_is_listening "${REALITY_PORT}"; then
+        doctor_ok "REALITY 内部端口监听正常：${REALITY_PORT}"
+      else
+        doctor_fail "REALITY 内部端口未监听：${REALITY_PORT}"
+      fi
+    fi
+    if jq -e '.anytls != null' "${STATE_FILE}" >/dev/null; then
+      if port_is_listening "${ANYTLS_PORT}"; then
+        doctor_ok "AnyTLS 内部端口监听正常：${ANYTLS_PORT}"
+      else
+        doctor_fail "AnyTLS 内部端口未监听：${ANYTLS_PORT}"
+      fi
+    fi
+
+    while IFS=$'\t' read -r protocol domain; do
+      [[ -n "${protocol}" && -n "${domain}" ]] || continue
+      doctor_certificate "${protocol}" "${domain}"
+      doctor_http_route "${domain}"
+      if [[ "${protocol}" == "xhttp" || "${protocol}" == "reality" ]]; then
+        doctor_https_fallback "${protocol}" "${domain}"
+      else
+        doctor_ok "AnyTLS HTTPS 回落不适用；HTTP 静态站已检查"
+      fi
+      if getent ahosts "${domain}" | awk 'NR == 1 { found=1 } END { exit(found ? 0 : 1) }'; then
+        doctor_ok "DNS 可解析：${domain}"
+      else
+        doctor_warn "DNS 无法解析：${domain}"
+      fi
+    done < <(jq -r '
+      [
+        (if .xhttp != null then ["xhttp", .xhttp.domain] else empty end),
+        (if .reality != null then ["reality", .reality.domain] else empty end),
+        (if .anytls != null then ["anytls", .anytls.domain] else empty end)
+      ][] | @tsv
+    ' "${STATE_FILE}")
+
+    if systemctl is-active --quiet certbot.timer; then
+      doctor_ok "certbot.timer 运行中"
+    else
+      doctor_fail "certbot.timer 未运行"
+    fi
+
+    local disk_usage
+    disk_usage="$(df -P / | awk 'NR == 2 { gsub(/%/, "", $5); print $5 }')"
+    if [[ "${disk_usage}" =~ ^[0-9]+$ ]]; then
+      if ((disk_usage >= 90)); then
+        doctor_fail "根分区使用率过高：${disk_usage}%"
+      elif ((disk_usage >= 80)); then
+        doctor_warn "根分区使用率较高：${disk_usage}%"
+      else
+        doctor_ok "根分区剩余空间正常：已使用 ${disk_usage}%"
+      fi
+    fi
+  fi
+
+  echo "===================================================="
+  if ((DOCTOR_FAILED > 0)); then
+    echo "结果：失败 ${DOCTOR_FAILED} 项，警告 ${DOCTOR_WARNED} 项"
+    rm -rf -- "${tmpdir}"
+    return 1
+  fi
+  echo "结果：全部通过，警告 ${DOCTOR_WARNED} 项"
+  rm -rf -- "${tmpdir}"
+  return 0
+}
+
+show_status() {
+  require_root
+  if [[ ! -f "${STATE_FILE}" ]]; then
+    echo "尚未部署 XHTTP、REALITY 或 AnyTLS。"
+    return
+  fi
+  command -v jq >/dev/null 2>&1 || die "未安装 jq，无法读取状态文件。"
+
+  echo "================ 节点状态 ================"
+  jq -r '
+    if .xhttp != null then
+      "XHTTP\n 域名: \(.xhttp.domain)\n UUID: \(.xhttp.uuid)\n 路径: \(.xhttp.path)\n 内部端口: \(.xhttp.port)\n VLESS 加密: "
+      + (if (.xhttp.decryption // "none") != "none" then "已启用" else "未启用" end)
+    else "XHTTP\n  未安装" end,
+    if .reality != null then
+      "REALITY\n  域名: \(.reality.domain)\n  UUID: \(.reality.uuid)\n  ShortId: \(.reality.short_id)\n  内部端口: \(.reality.port)"
+    else "REALITY\n  未安装" end,
+    if .anytls != null then
+      "ANYTLS\n  域名: \(.anytls.domain)\n  密码: \(.anytls.password)\n  内部端口: \(.anytls.port)"
+    else "ANYTLS\n  未安装" end
+  ' "${STATE_FILE}"
+
+  echo
+  echo "================ 服务状态 ================"
+  printf 'nginx: %s\n' "$(systemctl is-active nginx 2>/dev/null || true)"
+  printf '%s: %s\n' "${XRAY_SERVICE_NAME}" "$(systemctl is-active "${XRAY_SERVICE_NAME}.service" 2>/dev/null || true)"
+  printf '%s: %s\n' "${SING_BOX_SERVICE_NAME}" "$(systemctl is-active "${SING_BOX_SERVICE_NAME}.service" 2>/dev/null || true)"
+  printf 'certbot.timer: %s\n' "$(systemctl is-active certbot.timer 2>/dev/null || true)"
+
+  local domain
+  while IFS= read -r domain; do
+    [[ -n "${domain}" ]] || continue
+    if [[ -f "/etc/letsencrypt/live/${domain}/fullchain.pem" ]]; then
+      printf '证书 %s: %s\n' "${domain}" "$(openssl x509 -in "/etc/letsencrypt/live/${domain}/fullchain.pem" -noout -enddate 2>/dev/null)"
+    fi
+  done < <(jq -r '[.xhttp.domain // empty, .reality.domain // empty, .anytls.domain // empty][]' "${STATE_FILE}")
+
+  echo
+  echo "================ 监听端口 ================"
+  if command -v ss >/dev/null 2>&1; then
+    ss -lntp | awk 'NR == 1 || /:(80|443|8443|8444|8445|10880)[[:space:]]/'
+  fi
+
+  echo
+  echo "客户端配置目录: ${CLIENT_DIR}"
+}
+
+print_install_summary() {
+  local xhttp_domain reality_domain anytls_domain
+  xhttp_domain="$(jq -r '.xhttp.domain // empty' "${STATE_FILE}")"
+  reality_domain="$(jq -r '.reality.domain // empty' "${STATE_FILE}")"
+  anytls_domain="$(jq -r '.anytls.domain // empty' "${STATE_FILE}")"
+
+  echo
+  echo "================ 部署完成 ================"
+  if [[ -n "${xhttp_domain}" ]]; then
+    echo "XHTTP 域名:      ${xhttp_domain}"
+    echo "XHTTP 客户端:    ${CLIENT_DIR}/xhttp-${xhttp_domain}.yaml"
+    echo "XHTTP URI:       ${CLIENT_DIR}/xhttp-${xhttp_domain}.uri"
+    xhttp_decryption="$(jq -r 'if .xhttp.decryption == null or .xhttp.decryption == "none" then empty else .xhttp.decryption end' "${STATE_FILE}")"
+    if [[ -n "${xhttp_decryption}" ]]; then
+      echo "XHTTP VLESS 加密: 已启用（建议 mihomo >= 1.19.13 或 Xray 内核客户端）"
+    else
+      echo "XHTTP VLESS 加密: 未启用"
+    fi
+  fi
+  if [[ -n "${reality_domain}" ]]; then
+    echo "REALITY 域名:    ${reality_domain}"
+    echo "REALITY 客户端:  ${CLIENT_DIR}/reality-${reality_domain}.yaml"
+    echo "REALITY URI:     ${CLIENT_DIR}/reality-${reality_domain}.uri"
+  fi
+  if [[ -n "${anytls_domain}" ]]; then
+    echo "AnyTLS 域名:     ${anytls_domain}"
+    echo "AnyTLS 客户端:   ${CLIENT_DIR}/anytls-${anytls_domain}.yaml"
+    echo "AnyTLS URI:      ${CLIENT_DIR}/anytls-${anytls_domain}.uri"
+  fi
+  echo "公网监听:        Nginx stream :443"
+  if [[ -n "${xhttp_domain}${reality_domain}" ]]; then
+    echo "内部 HTTPS:      127.0.0.1:${NGINX_HTTPS_PORT}"
+    echo "Xray 服务:       ${XRAY_SERVICE_NAME}.service"
+  fi
+  if [[ -n "${anytls_domain}" ]]; then
+    echo "AnyTLS 服务:     ${SING_BOX_SERVICE_NAME}.service"
+  fi
+  echo "配置备份:        ${BACKUP_DIR}"
+  echo "防火墙放行:      SSH、80/TCP、443/TCP"
+  echo
+  echo "查看状态: sudo ${CLI_NAME} status"
+  echo "全部节点: sudo ${CLI_NAME} nodes"
+  echo "健康检查: sudo ${CLI_NAME} doctor"
+  echo "补齐其它协议:   再次运行本脚本并选择安装方式"
+  echo "=========================================="
+}
+
+cleanup_runtime() {
+  if [[ -n "${NEW_STATE_FILE}" && -f "${NEW_STATE_FILE}" ]]; then
+    rm -f "${NEW_STATE_FILE}"
+  fi
+  if [[ -n "${TMP_RUNTIME}" && -d "${TMP_RUNTIME}" ]]; then
+    rm -rf "${TMP_RUNTIME}"
+  fi
+}
+
+main() {
+  parse_args "$@"
+
+  if [[ "${ACTION}" == "status" ]]; then
+    show_status
+    return
+  fi
+  if [[ "${ACTION}" == "nodes" || "${ACTION}" == "info" ]]; then
+    show_nodes
+    return
+  fi
+  if [[ "${ACTION}" == "doctor" ]]; then
+    show_doctor
+    return $?
+  fi
+  if [[ "${ACTION}" == "export" ]]; then
+    export_client_config
+    return $?
+  fi
+  if [[ "${ACTION}" == "install-cli" ]]; then
+    require_root
+    install_shortcut || die "proxy-stack 快捷命令安装失败。"
+    return 0
+  fi
+
+  require_root
+  trap watch_install_exit EXIT
+  require_debian_like
+  validate_flags
+  validate_ports
+
+  if [[ "${ACTION}" == "interactive" ]]; then
+    INTERACTIVE=1
+    choose_interactive_mode
+  elif [[ -z "${MODE}" ]]; then
+    if [[ -t 0 ]]; then
+      INTERACTIVE=1
+      choose_interactive_mode
+    else
+      die "非交互运行必须提供 --mode all|xhttp|reality|anytls。"
+    fi
+  fi
+
+  case "${MODE}" in
+    all|xhttp|reality|anytls)
+      ;;
+    *)
+      die "--mode 只能是 all、xhttp、reality 或 anytls。"
+      ;;
+  esac
+
+  preflight_environment
+  install_dependencies
+  check_port_availability
+  init_state
+  create_backup
+  INSTALL_TX_ACTIVE=1
+  resolve_domains
+
+  if [[ "${MODE}" == "all" || "${MODE}" == "xhttp" ]]; then
+    choose_xhttp_vless_encryption
+  fi
+
+  if [[ "${INTERACTIVE}" == "1" && -z "${CERT_EMAIL}" && -t 0 ]]; then
+    local email_input
+    read -r -p "Let's Encrypt 邮箱，可留空: " email_input
+    CERT_EMAIL="${email_input}"
+  fi
+
+  TMP_RUNTIME="$(mktemp -d)"
+
+  install_xray_binary
+  ensure_xray_user
+  if [[ "${MODE}" == "all" || "${MODE}" == "anytls" ]] || state_has_node anytls; then
+    install_sing_box_binary
+    ensure_sing_box_user
+  fi
+  write_http_bootstrap
+
+  case "${MODE}" in
+    all)
+      prepare_xhttp_node
+      prepare_reality_node
+      prepare_anytls_node
+      ;;
+    xhttp)
+      prepare_xhttp_node
+      ;;
+    reality)
+      prepare_reality_node
+      ;;
+    anytls)
+      prepare_anytls_node
+      ;;
+  esac
+
+  validate_unselected_nodes
+  deploy_state_nodes
+  render_default_https_site
+  render_xray_config
+  write_xray_service
+  render_stream_config
+  ensure_stream_include
+  test_generated_configs
+
+  activate_services "${NEW_STATE_FILE}"
+  install -m 0600 "${NEW_STATE_FILE}" "${STATE_FILE}"
+  install_certbot_hook
+  INSTALL_COMMITTED=1
+
+  if [[ "${SKIP_CERT_DRY_RUN}" != "1" ]]; then
+    info "验证本脚本管理域名的证书自动续期"
+    local dry_run_failed=0 dry_run_rc domain
+    while IFS= read -r domain; do
+      [[ -n "${domain}" ]] || continue
+      if (umask 022; timeout --kill-after=10s "${CERT_DRY_RUN_TIMEOUT}s" \
+        certbot renew --dry-run --cert-name "${domain}" \
+          --non-interactive --no-random-sleep-on-renew --no-directory-hooks); then
+        continue
+      else
+        dry_run_rc=$?
+      fi
+      dry_run_failed=1
+      if [[ "${dry_run_rc}" == "124" || "${dry_run_rc}" == "137" ]]; then
+        warn "证书续期 dry-run 超时（${CERT_DRY_RUN_TIMEOUT}s）：${domain}"
+      else
+        warn "证书续期 dry-run 失败（退出码 ${dry_run_rc}）：${domain}"
+      fi
+    done < <(managed_domains_for_mode "${STATE_FILE}")
+    if ((dry_run_failed == 1)); then
+      if [[ "${CERT_DRY_RUN_STRICT}" == "1" ]]; then
+        die "证书续期验证未通过。部署配置已生成，请检查 /var/log/letsencrypt/letsencrypt.log。"
+      fi
+      warn "证书续期验证未全部通过；部署本身已完成。请检查 /var/log/letsencrypt/letsencrypt.log。"
+    fi
+  fi
+
+  if [[ "${INSTALL_CLI}" == "1" ]]; then
+    if ! install_shortcut; then
+      warn "proxy-stack 快捷命令安装失败，但节点部署已完成。"
+    fi
+  fi
+
+  print_install_summary
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
