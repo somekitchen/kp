@@ -52,6 +52,7 @@ sudo kl install \
 ## 常用命令
 
 ```bash
+sudo kl
 sudo kl status
 sudo kl nodes
 sudo kl doctor
@@ -63,7 +64,9 @@ sudo kl export --format uri
 sudo kl export --format json --output ./nodes.json
 ```
 
-快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export。
+`sudo kl` 或 `sudo kl menu` 会打开数字交互菜单，可直接选择安装、查看状态、BBR、导出和卸载操作。
+
+快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export、`m`=menu。
 
 `kl bbr` 只查看 BBR 状态；`sudo kl bbr enable`（或 `sudo kl b enable`）会加载 BBR、将默认队列切换为 `fq`、启用 `bbr` 拥塞控制，并写入 `/etc/sysctl.d/99-proxy-stack-bbr.conf` 持久化。
 

@@ -5,10 +5,16 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_SCRIPT="${KL_DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}"
 UNINSTALL_SCRIPT="${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-nginx-xhttp-reality.sh}"
+STATE_FILE="${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}"
+EXPORT_DIR="${KL_EXPORT_DIR:-/root/kp-exports}"
 
 usage() {
   cat <<'USAGE'
 kl - kp 代理栈管理
+
+交互菜单：
+  sudo kl
+  sudo kl menu
 
 命令：
   sudo kl install [--mode MODE] [--repair-existing]
@@ -27,12 +33,280 @@ kl - kp 代理栈管理
 别名：
   i=install  u=uninstall  s=status
   n=nodes    d=doctor     b=bbr  e=export
+  m=menu
 
 示例：
   sudo kl install --mode xhttp --repair-existing
   sudo kl export --format clash --output ./clash.yaml
 USAGE
 }
+
+require_deploy_script() {
+  [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; return 1; }
+}
+
+require_uninstall_script() {
+  [[ -f "${UNINSTALL_SCRIPT}" ]] || { echo "错误：找不到 ${UNINSTALL_SCRIPT}" >&2; return 1; }
+}
+
+menu_pause() {
+  printf '\n按 Enter 返回菜单...'
+  read -r _ || true
+}
+
+run_deploy_action() {
+  if bash "${DEPLOY_SCRIPT}" "$@"; then
+    return 0
+  fi
+  local rc=$?
+  echo "操作失败，退出码：${rc}" >&2
+  return "${rc}"
+}
+
+run_uninstall_action() {
+  if bash "${UNINSTALL_SCRIPT}" "$@"; then
+    return 0
+  fi
+  local rc=$?
+  echo "操作失败，退出码：${rc}" >&2
+  return "${rc}"
+}
+
+menu_install() {
+  local choice installed_mode
+  while true; do
+    cat <<'MENU'
+
+========== 安装 / 修复 ==========
+  1. 安装或更新全部协议
+  2. 安装 / 修复 XHTTP
+  3. 安装 / 修复 REALITY
+  4. 安装 / 修复 AnyTLS
+  5. 自动修复所有已安装协议
+  0. 返回主菜单
+MENU
+    read -r -p "请选择 [0-5]: " choice || return 0
+    case "${choice}" in
+      1)
+        if require_deploy_script; then
+          run_deploy_action install --mode all --repair-existing --no-install-cli || true
+        fi
+        menu_pause
+        ;;
+      2|3|4)
+        case "${choice}" in
+          2) installed_mode="xhttp" ;;
+          3) installed_mode="reality" ;;
+          4) installed_mode="anytls" ;;
+        esac
+        if require_deploy_script; then
+          run_deploy_action install --mode "${installed_mode}" --repair-existing --no-install-cli || true
+        fi
+        menu_pause
+        ;;
+      5)
+        if command -v jq >/dev/null 2>&1 && require_deploy_script; then
+          installed_mode="$(jq -r 'if .xhttp != null then "xhttp" elif .reality != null then "reality" elif .anytls != null then "anytls" else empty end' "${STATE_FILE}" 2>/dev/null || true)"
+          if [[ -n "${installed_mode}" ]]; then
+            run_deploy_action install --mode "${installed_mode}" --repair-existing --no-install-cli || true
+          else
+            echo "未找到已安装节点。" >&2
+          fi
+        fi
+        menu_pause
+        ;;
+      0) return 0 ;;
+      *) echo "无效选项：${choice}" >&2 ;;
+    esac
+  done
+}
+
+menu_view() {
+  local choice
+  while true; do
+    cat <<'MENU'
+
+========== 查看状态 ==========
+  1. 总体状态
+  2. 节点和客户端配置
+  3. 健康检查
+  0. 返回主菜单
+MENU
+    read -r -p "请选择 [0-3]: " choice || return 0
+    case "${choice}" in
+      1) require_deploy_script && run_deploy_action status || true; menu_pause ;;
+      2) require_deploy_script && run_deploy_action nodes || true; menu_pause ;;
+      3) require_deploy_script && run_deploy_action doctor || true; menu_pause ;;
+      0) return 0 ;;
+      *) echo "无效选项：${choice}" >&2 ;;
+    esac
+  done
+}
+
+menu_bbr() {
+  local choice
+  while true; do
+    cat <<'MENU'
+
+========== BBR ==========
+  1. 查看 BBR 状态
+  2. 一键开启 BBR
+  0. 返回主菜单
+MENU
+    read -r -p "请选择 [0-2]: " choice || return 0
+    case "${choice}" in
+      1) require_deploy_script && run_deploy_action bbr status || true; menu_pause ;;
+      2) require_deploy_script && run_deploy_action bbr enable || true; menu_pause ;;
+      0) return 0 ;;
+      *) echo "无效选项：${choice}" >&2 ;;
+    esac
+  done
+}
+
+export_menu_file() {
+  local format="$1"
+  local output="$2"
+  install -d -m 0700 "${EXPORT_DIR}"
+  if run_deploy_action export --format "${format}" --output "${output}"; then
+    echo "已导出：${output}"
+  fi
+}
+
+menu_export() {
+  local choice
+  while true; do
+    cat <<MENU
+
+========== 导出客户端配置 ==========
+  1. Clash   -> ${EXPORT_DIR}/clash.yaml
+  2. Surge   -> ${EXPORT_DIR}/surge.conf
+  3. URI     -> ${EXPORT_DIR}/nodes.uri
+  4. JSON    -> ${EXPORT_DIR}/nodes.json
+  5. 全部导出
+  0. 返回主菜单
+MENU
+    read -r -p "请选择 [0-5]: " choice || return 0
+    if ! require_deploy_script; then
+      menu_pause
+      continue
+    fi
+    case "${choice}" in
+      1) export_menu_file clash "${EXPORT_DIR}/clash.yaml" || true; menu_pause ;;
+      2) export_menu_file surge "${EXPORT_DIR}/surge.conf" || true; menu_pause ;;
+      3) export_menu_file uri "${EXPORT_DIR}/nodes.uri" || true; menu_pause ;;
+      4) export_menu_file json "${EXPORT_DIR}/nodes.json" || true; menu_pause ;;
+      5)
+        export_menu_file clash "${EXPORT_DIR}/clash.yaml" || true
+        export_menu_file surge "${EXPORT_DIR}/surge.conf" || true
+        export_menu_file uri "${EXPORT_DIR}/nodes.uri" || true
+        export_menu_file json "${EXPORT_DIR}/nodes.json" || true
+        menu_pause
+        ;;
+      0) return 0 ;;
+      *) echo "无效选项：${choice}" >&2 ;;
+    esac
+  done
+}
+
+menu_confirm_uninstall() {
+  local target="$1"
+  local choice
+  cat <<MENU
+
+确认卸载：${target}
+  1. 确认卸载
+  0. 取消
+MENU
+  read -r -p "请选择 [0-1]: " choice || return 1
+  [[ "${choice}" == "1" ]]
+}
+
+menu_uninstall() {
+  local choice
+  while true; do
+    cat <<'MENU'
+
+========== 卸载节点 ==========
+  1. 卸载 XHTTP
+  2. 卸载 REALITY
+  3. 卸载 AnyTLS
+  4. 卸载全部协议
+  0. 返回主菜单
+MENU
+    read -r -p "请选择 [0-4]: " choice || return 0
+    if ! require_uninstall_script; then
+      menu_pause
+      continue
+    fi
+    case "${choice}" in
+      1)
+        if menu_confirm_uninstall "XHTTP"; then
+          run_uninstall_action --mode xhttp --yes || true
+        fi
+        menu_pause
+        ;;
+      2)
+        if menu_confirm_uninstall "REALITY"; then
+          run_uninstall_action --mode reality --yes || true
+        fi
+        menu_pause
+        ;;
+      3)
+        if menu_confirm_uninstall "AnyTLS"; then
+          run_uninstall_action --mode anytls --yes || true
+        fi
+        menu_pause
+        ;;
+      4)
+        if menu_confirm_uninstall "全部协议"; then
+          run_uninstall_action --mode all --yes || true
+        fi
+        menu_pause
+        ;;
+      0) return 0 ;;
+      *) echo "无效选项：${choice}" >&2 ;;
+    esac
+  done
+}
+
+interactive_menu() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    echo "交互菜单需要 root 权限，请运行：sudo kl" >&2
+    return 1
+  fi
+  local choice
+  while true; do
+    cat <<'MENU'
+
+================ kp 代理栈 ================
+  1. 安装 / 修复节点
+  2. 查看运行状态
+  3. BBR 管理
+  4. 导出客户端配置
+  5. 卸载节点
+  0. 退出
+MENU
+    read -r -p "请输入数字 [0-5]: " choice || return 0
+    case "${choice}" in
+      1) menu_install ;;
+      2) menu_view ;;
+      3) menu_bbr ;;
+      4) menu_export ;;
+      5) menu_uninstall ;;
+      0) echo "已退出。" ; return 0 ;;
+      *) echo "无效选项：${choice}" >&2 ;;
+    esac
+  done
+}
+
+if (($# == 0)); then
+  if [[ -t 0 && -t 1 ]]; then
+    interactive_menu
+  else
+    usage
+  fi
+  exit $?
+fi
 
 has_mode=0
 for arg in "$@"; do
@@ -43,6 +317,9 @@ for arg in "$@"; do
 done
 
 case "${1:-help}" in
+  menu|m)
+    interactive_menu
+    ;;
   help|h|-h|--help)
     usage
     ;;
