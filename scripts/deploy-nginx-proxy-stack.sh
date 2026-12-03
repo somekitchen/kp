@@ -32,6 +32,9 @@ umask 077
 
 SCRIPT_PATH="${BASH_SOURCE[0]}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+VERSION_FILE="${KP_VERSION_FILE:-}"
+LOCK_FILE="${KP_LOCK_FILE:-/run/kp-proxy-stack.lock}"
+LOCK_TIMEOUT="${KP_LOCK_TIMEOUT:-30}"
 
 STATE_DIR="/etc/nginx-proxy-stack"
 STATE_FILE="${STATE_DIR}/state.json"
@@ -62,6 +65,7 @@ ACME_ROOT="${ACME_ROOT:-${WEB_ROOT}/certbot}"
 STATIC_SITE_SOURCE_ROOT="${STATIC_SITE_SOURCE_ROOT:-}"
 STATIC_SITE_SEED="${STATIC_SITE_SEED:-}"
 CERT_HOOK="/etc/letsencrypt/renewal-hooks/deploy/10-proxy-stack-reload-nginx.sh"
+CERTBOT_RENEWAL_DIR="${CERTBOT_RENEWAL_DIR:-/etc/letsencrypt/renewal}"
 CLI_NAME="${CLI_NAME:-proxy-stack}"
 CLI_INSTALL_DIR="${CLI_INSTALL_DIR:-/usr/local/lib/proxy-stack}"
 CLI_BIN="${CLI_BIN:-/usr/local/bin/${CLI_NAME}}"
@@ -117,6 +121,9 @@ CERT_DRY_RUN_TIMEOUT="${CERT_DRY_RUN_TIMEOUT:-180}"
 CERT_DRY_RUN_STRICT="${CERT_DRY_RUN_STRICT:-0}"
 REALITY_MIN_CLIENT_VER="${REALITY_MIN_CLIENT_VER:-1.8.2}"
 STREAM_CONN_LIMIT="${STREAM_CONN_LIMIT:-0}"
+NGINX_MIN_VERSION="${NGINX_MIN_VERSION:-1.18.0}"
+SYSTEMD_MIN_VERSION="${SYSTEMD_MIN_VERSION:-245}"
+SHOW_SECRETS="${SHOW_SECRETS:-0}"
 
 ACTION=""
 MODE="${MODE:-}"
@@ -146,6 +153,11 @@ die() {
 
 # shellcheck source=lib/static-site.sh
 source "${SCRIPT_DIR}/lib/static-site.sh"
+# shellcheck source=lib/common.sh
+source "${SCRIPT_DIR}/lib/common.sh"
+if [[ -z "${VERSION_FILE}" ]]; then
+  VERSION_FILE="$(kp_find_version_file "${SCRIPT_DIR}" || true)"
+fi
 
 usage() {
   cat <<'USAGE'
@@ -184,6 +196,7 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
 查看全部节点信息：
   sudo bash deploy-nginx-proxy-stack.sh nodes
   sudo bash deploy-nginx-proxy-stack.sh info
+  sudo bash deploy-nginx-proxy-stack.sh nodes --show-secrets
 
 安装快捷命令：
   sudo bash deploy-nginx-proxy-stack.sh install-cli
@@ -224,6 +237,10 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   --repair-existing 的别名
   --no-install-cli
   部署完成后不安装或更新 proxy-stack 快捷命令
+  --show-secrets
+  status/nodes 输出中显示 UUID、密码和加密参数（默认脱敏）
+  --version
+  显示 kp 版本
   --help
 
 可选环境变量：
@@ -251,6 +268,11 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   ANYTLS_RELAY_PORT=8447
   STREAM_CONN_LIMIT=0（每个真实客户端 IP 的并发连接上限，0 表示不限制）
   STREAM_LOG=/var/log/nginx/proxy-stack-stream.log
+  SHOW_SECRETS=0|1
+  KP_LOCK_FILE=/run/kp-proxy-stack.lock
+  KP_LOCK_TIMEOUT=30
+  NGINX_MIN_VERSION=1.18.0
+  SYSTEMD_MIN_VERSION=245
   XHTTP_VLESS_ENCRYPTION=0|1（留空时交互安装会询问）
   XHTTP_VLESS_AUTH=mlkem|x25519
   XHTTP_ENCRYPTION=enc XHTTP_DECRYPTION=dec
@@ -272,6 +294,29 @@ require_root() {
 require_debian_like() {
   command -v apt-get >/dev/null 2>&1 || die "当前脚本只支持 Debian/Ubuntu。"
   command -v systemctl >/dev/null 2>&1 || die "当前系统没有 systemd。"
+
+  local os_id="" os_version_id="" systemd_version arch
+  if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    source /etc/os-release
+    os_id="${ID:-}"
+    os_version_id="${VERSION_ID:-}"
+  fi
+  case "${os_id}" in
+    debian|ubuntu) ;;
+    *) die "当前系统不是受支持的 Debian 或 Ubuntu：${os_id:-unknown} ${os_version_id}" ;;
+  esac
+
+  arch="$(uname -m)"
+  case "${arch}" in
+    x86_64|amd64|aarch64|arm64) ;;
+    *) die "不支持的 CPU 架构：${arch}（仅支持 x86_64/amd64 和 aarch64/arm64）" ;;
+  esac
+
+  systemd_version="$(systemctl --version 2>/dev/null | awk 'NR == 1 {print $2}')"
+  [[ "${systemd_version}" =~ ^[0-9]+$ ]] || die "无法识别 systemd 版本。"
+  dpkg --compare-versions "${systemd_version}" ge "${SYSTEMD_MIN_VERSION}" \
+    || die "systemd ${systemd_version} 过低，最低要求 ${SYSTEMD_MIN_VERSION}。"
 }
 
 validate_domain() {
@@ -400,13 +445,25 @@ validate_flags() {
   [[ "${SKIP_CERT_DRY_RUN}" == "0" || "${SKIP_CERT_DRY_RUN}" == "1" ]] || die "SKIP_CERT_DRY_RUN 只能是 0 或 1。"
   [[ "${CERT_DRY_RUN_TIMEOUT}" =~ ^[1-9][0-9]*$ ]] || die "CERT_DRY_RUN_TIMEOUT 必须是正整数。"
   [[ "${CERT_DRY_RUN_STRICT}" == "0" || "${CERT_DRY_RUN_STRICT}" == "1" ]] || die "CERT_DRY_RUN_STRICT 只能是 0 或 1。"
-  [[ "${WEB_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "WEB_ROOT 路径格式不合法：${WEB_ROOT}"
+  if ! [[ "${WEB_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ ]] || ! absolute_path_is_safe "${WEB_ROOT}"; then
+    die "WEB_ROOT 路径格式不合法：${WEB_ROOT}"
+  fi
   [[ "${REALITY_MIN_CLIENT_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "REALITY_MIN_CLIENT_VER 必须是 x.y.z 格式。"
   [[ "${STREAM_CONN_LIMIT}" =~ ^[0-9]+$ ]] || die "STREAM_CONN_LIMIT 必须是非负整数。"
-  [[ "${STREAM_LOG}" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "STREAM_LOG 路径格式不合法：${STREAM_LOG}"
+  [[ "${SHOW_SECRETS}" == "0" || "${SHOW_SECRETS}" == "1" ]] || die "SHOW_SECRETS 只能是 0 或 1。"
+  [[ "${LOCK_TIMEOUT}" =~ ^[1-9][0-9]*$ ]] || die "KP_LOCK_TIMEOUT 必须是正整数。"
+  [[ "${NGINX_MIN_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "NGINX_MIN_VERSION 必须是 x.y.z 格式。"
+  [[ "${SYSTEMD_MIN_VERSION}" =~ ^[0-9]+$ ]] \
+    || die "SYSTEMD_MIN_VERSION 必须是整数。"
+  if ! [[ "${STREAM_LOG}" =~ ^/[A-Za-z0-9._/-]+$ ]] || ! absolute_path_is_safe "${STREAM_LOG}"; then
+    die "STREAM_LOG 路径格式不合法：${STREAM_LOG}"
+  fi
   if [[ -n "${STATIC_SITE_SOURCE_ROOT}" ]]; then
-    [[ "${STATIC_SITE_SOURCE_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ ]] \
-      || die "STATIC_SITE_SOURCE_ROOT 路径格式不合法：${STATIC_SITE_SOURCE_ROOT}"
+    if ! [[ "${STATIC_SITE_SOURCE_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ ]] \
+      || ! absolute_path_is_safe "${STATIC_SITE_SOURCE_ROOT}"; then
+      die "STATIC_SITE_SOURCE_ROOT 路径格式不合法：${STATIC_SITE_SOURCE_ROOT}"
+    fi
     [[ -d "${STATIC_SITE_SOURCE_ROOT}" ]] \
       || die "STATIC_SITE_SOURCE_ROOT 目录不存在：${STATIC_SITE_SOURCE_ROOT}"
   fi
@@ -461,6 +518,10 @@ parse_args() {
     install|status|nodes|info|doctor|export|install-cli)
       ACTION="$1"
       shift
+      ;;
+    version|--version)
+      printf 'kp %s\n' "$(kp_read_version "${VERSION_FILE}")"
+      exit 0
       ;;
     -*)
       ACTION="install"
@@ -544,6 +605,10 @@ parse_args() {
         INSTALL_CLI=0
         shift
         ;;
+      --show-secrets)
+        SHOW_SECRETS=1
+        shift
+        ;;
       --format)
         (($# >= 2)) || die "--format 缺少参数。"
         EXPORT_FORMAT="$2"
@@ -594,10 +659,15 @@ state_value() {
     "${STATE_FILE}" 2>/dev/null || true
 }
 
+state_file_has_node() {
+  local state_file="$1"
+  local protocol="$2"
+  [[ -f "${state_file}" ]] || return 1
+  [[ "$(jq -r --arg protocol "${protocol}" '.[$protocol] != null' "${state_file}" 2>/dev/null)" == "true" ]]
+}
+
 state_has_node() {
-  local protocol="$1"
-  [[ -f "${STATE_FILE}" ]] || return 1
-  [[ "$(jq -r --arg protocol "${protocol}" '.[$protocol] != null' "${STATE_FILE}" 2>/dev/null)" == "true" ]]
+  state_file_has_node "${STATE_FILE}" "$1"
 }
 
 init_state() {
@@ -844,7 +914,7 @@ install_dependencies() {
   info "安装系统依赖"
   apt-get update -y
   DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    ca-certificates curl jq unzip tar nginx certbot openssl libnginx-mod-stream iproute2
+    ca-certificates curl jq unzip tar nginx certbot openssl libnginx-mod-stream iproute2 util-linux
 
   if [[ ! -f /etc/nginx/nginx.conf ]]; then
     warn "/etc/nginx/nginx.conf 缺失，尝试重装 Nginx 基础配置。"
@@ -856,6 +926,8 @@ install_dependencies() {
 
   NGINX_VER="$(nginx -v 2>&1 | sed -E 's#.*nginx/([0-9.]+).*#\1#')"
   [[ -n "${NGINX_VER}" ]] || die "无法识别 Nginx 版本。"
+  dpkg --compare-versions "${NGINX_VER}" ge "${NGINX_MIN_VERSION}" \
+    || die "Nginx ${NGINX_VER} 过低，最低要求 ${NGINX_MIN_VERSION}。"
 
   install -d -m 0755 "${NGINX_SITES_AVAILABLE}" "${NGINX_SITES_ENABLED}"
   install -d -m 0755 /etc/nginx/proxy-stack
@@ -882,12 +954,12 @@ preflight_environment() {
       die "公网 443 已被其它服务占用。请使用全新服务器或先完成旧节点迁移。"
     fi
   fi
-  if systemctl is-active --quiet caddy 2>/dev/null; then
-    die "检测到 Caddy 正在运行。这个脚本要求 Nginx 独占 80/443。"
-  fi
-  if systemctl is-active --quiet xray.service 2>/dev/null; then
-    die "检测到旧的 xray.service 正在运行。请先迁移或停用旧服务。"
-  fi
+  local competing_service
+  for competing_service in caddy apache2 httpd haproxy xray.service sing-box.service; do
+    if systemctl is-active --quiet "${competing_service}" 2>/dev/null; then
+      die "检测到 ${competing_service} 正在运行。这个脚本要求 Nginx 独占 80/443，请先迁移或停用旧服务。"
+    fi
+  done
 
   local link base
   for link in "${NGINX_SITES_ENABLED}"/*; do
@@ -1309,15 +1381,26 @@ certificate_is_usable() {
   [[ -n "${cert_pub}" && "${cert_pub}" == "${key_pub}" ]]
 }
 
+certificate_renewal_is_configured() {
+  local domain="$1"
+  local renewal_conf="${CERTBOT_RENEWAL_DIR}/${domain}.conf"
+
+  [[ -s "${renewal_conf}" ]] || return 1
+  command -v certbot >/dev/null 2>&1 || return 1
+  certbot certificates --cert-name "${domain}" --non-interactive 2>/dev/null \
+    | grep -Fq "Certificate Name: ${domain}"
+}
+
 ensure_certificate() {
   local domain="$1"
   local fullchain="/etc/letsencrypt/live/${domain}/fullchain.pem"
   local privkey="/etc/letsencrypt/live/${domain}/privkey.pem"
-  local renewal_conf="/etc/letsencrypt/renewal/${domain}.conf"
+  local renewal_conf="${CERTBOT_RENEWAL_DIR}/${domain}.conf"
   local need_force=0
 
   if [[ "${FORCE_CERT_REISSUE}" == "0" ]] \
-    && certificate_is_usable "${fullchain}" "${privkey}" "${domain}" "${CERT_MIN_VALID_DAYS}"; then
+    && certificate_is_usable "${fullchain}" "${privkey}" "${domain}" "${CERT_MIN_VALID_DAYS}" \
+    && certificate_renewal_is_configured "${domain}"; then
     info "复用 ${domain} 的有效证书"
     return
   fi
@@ -1452,6 +1535,26 @@ prepare_xhttp_vless_encryption() {
 protocol_is_requested() {
   local protocol="$1"
   [[ "${REPAIR_EXISTING}" == "1" || "${MODE}" == "all" || "${MODE}" == "${protocol}" ]]
+}
+
+state_has_xray_nodes() {
+  local state_file="$1"
+  [[ -f "${state_file}" ]] \
+    && jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null 2>&1
+}
+
+xray_is_in_scope() {
+  case "${MODE}" in
+    all|xhttp|reality) return 0 ;;
+  esac
+  [[ "${REPAIR_EXISTING}" == "1" ]] && state_has_xray_nodes "${NEW_STATE_FILE}"
+}
+
+anytls_is_in_scope() {
+  case "${MODE}" in
+    all|anytls) return 0 ;;
+  esac
+  [[ "${REPAIR_EXISTING}" == "1" ]] && state_file_has_node "${NEW_STATE_FILE}" anytls
 }
 
 validate_unselected_nodes() {
@@ -2498,8 +2601,8 @@ STREAM_REST
 }
 
 ensure_stream_include() {
-  local include_line='include /etc/nginx/proxy-stack/stream.conf;'
-  if grep -Fq "${include_line}" "${NGINX_CONF}"; then
+  local include_line="include ${NGINX_STREAM_FILE};"
+  if grep -Fxq "${include_line}" "${NGINX_CONF}"; then
     return
   fi
 
@@ -2539,12 +2642,12 @@ CERT_HOOK_BODY
 }
 
 test_generated_configs() {
-  if jq -e '.xhttp != null or .reality != null' "${NEW_STATE_FILE}" >/dev/null; then
+  if xray_is_in_scope && state_has_xray_nodes "${NEW_STATE_FILE}"; then
     info "校验 Xray 配置"
     /usr/local/bin/xray run -test -config "${XRAY_CONFIG}" || die "Xray 配置校验失败。"
   fi
 
-  if jq -e '.anytls != null' "${NEW_STATE_FILE}" >/dev/null; then
+  if anytls_is_in_scope && state_has_node anytls; then
     info "校验 sing-box AnyTLS 配置"
     "${SING_BOX_BIN}" check -c "${SING_BOX_CONFIG}" || die "sing-box 配置校验失败。"
   fi
@@ -2555,31 +2658,43 @@ test_generated_configs() {
 
 activate_services() {
   local state_file="$1"
+  local manage_xray=0 manage_anytls=0
+
+  if xray_is_in_scope; then
+    manage_xray=1
+  fi
+  if anytls_is_in_scope; then
+    manage_anytls=1
+  fi
   systemctl daemon-reload
 
-  if jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null; then
-    systemctl enable "${XRAY_SERVICE_NAME}.service"
-    systemctl restart "${XRAY_SERVICE_NAME}.service"
-  else
-    systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  if ((manage_xray == 1)); then
+    if jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null; then
+      systemctl enable "${XRAY_SERVICE_NAME}.service"
+      systemctl restart "${XRAY_SERVICE_NAME}.service"
+    else
+      systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    fi
   fi
 
-  if jq -e '.anytls != null' "${state_file}" >/dev/null; then
-    systemctl enable "${SING_BOX_SERVICE_NAME}.service"
-    systemctl restart "${SING_BOX_SERVICE_NAME}.service"
-  else
-    systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  if ((manage_anytls == 1)); then
+    if jq -e '.anytls != null' "${state_file}" >/dev/null; then
+      systemctl enable "${SING_BOX_SERVICE_NAME}.service"
+      systemctl restart "${SING_BOX_SERVICE_NAME}.service"
+    else
+      systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    fi
   fi
 
   nginx -t
   systemctl reload nginx
 
   systemctl is-active --quiet nginx || die "Nginx 未能正常运行。"
-  if jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null; then
+  if ((manage_xray == 1)) && jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null; then
     systemctl is-active --quiet "${XRAY_SERVICE_NAME}.service" \
       || die "Xray 未能正常运行，请检查 journalctl -u ${XRAY_SERVICE_NAME}。"
   fi
-  if jq -e '.anytls != null' "${state_file}" >/dev/null; then
+  if ((manage_anytls == 1)) && jq -e '.anytls != null' "${state_file}" >/dev/null; then
     systemctl is-active --quiet "${SING_BOX_SERVICE_NAME}.service" \
       || die "sing-box AnyTLS 未能正常运行，请检查 journalctl -u ${SING_BOX_SERVICE_NAME}。"
   fi
@@ -2596,7 +2711,7 @@ show_nodes() {
   echo "================ 全部节点信息 ================"
 
   if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
-    local xhttp_domain xhttp_uuid xhttp_path xhttp_name xhttp_port cert_file
+    local xhttp_domain xhttp_uuid xhttp_path xhttp_name xhttp_port cert_file xhttp_encryption xhttp_decryption xhttp_uri
     xhttp_domain="$(jq -r '.xhttp.domain' "${STATE_FILE}")"
     xhttp_uuid="$(jq -r '.xhttp.uuid' "${STATE_FILE}")"
     xhttp_path="$(jq -r '.xhttp.path' "${STATE_FILE}")"
@@ -2613,12 +2728,14 @@ show_nodes() {
     if [[ -n "$(jq -r '.xhttp.encryption // empty' "${STATE_FILE}")" ]]; then
       xhttp_auth="$(jq -r '.xhttp.vless_auth // "mlkem"' "${STATE_FILE}")"
       echo "VLESS 加密: 已启用（认证：${xhttp_auth}）"
-      echo "Encryption: $(jq -r '.xhttp.encryption' "${STATE_FILE}")"
-      echo "Decryption: $(jq -r '.xhttp.decryption' "${STATE_FILE}")"
+      xhttp_encryption="$(jq -r '.xhttp.encryption' "${STATE_FILE}")"
+      xhttp_decryption="$(jq -r '.xhttp.decryption' "${STATE_FILE}")"
+      echo "Encryption: $(display_secret "${xhttp_encryption}")"
+      echo "Decryption: $(display_secret "${xhttp_decryption}")"
     else
       echo "VLESS 加密: 未启用（decryption: none，仅依赖 TLS）"
     fi
-    echo "UUID:          ${xhttp_uuid}"
+    echo "UUID:          $(display_secret "${xhttp_uuid}")"
     echo "路径:          ${xhttp_path}"
     echo "SNI:           ${xhttp_domain}"
     echo "ALPN:          h2"
@@ -2627,7 +2744,8 @@ show_nodes() {
       echo "证书到期:      $(openssl x509 -in "${cert_file}" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
     fi
     echo "客户端 YAML:   ${CLIENT_DIR}/xhttp-${xhttp_domain}.yaml"
-    echo "VLESS URI:     $(cat "${CLIENT_DIR}/xhttp-${xhttp_domain}.uri" 2>/dev/null || true)"
+    xhttp_uri="$(cat "${CLIENT_DIR}/xhttp-${xhttp_domain}.uri" 2>/dev/null || true)"
+    echo "VLESS URI:     $(display_secret "${xhttp_uri}")"
   else
     echo
     echo "---------- XHTTP ----------"
@@ -2651,7 +2769,7 @@ show_nodes() {
     echo "域名:          ${reality_domain}"
     echo "公网端口:      443"
     echo "传输协议:      VLESS TCP + REALITY"
-    echo "UUID:          ${reality_uuid}"
+    echo "UUID:          $(display_secret "${reality_uuid}")"
     echo "Flow:          ${reality_flow}"
     echo "SNI:           ${reality_domain}"
     echo "公钥:          ${reality_public}"
@@ -2661,7 +2779,9 @@ show_nodes() {
       echo "证书到期:      $(openssl x509 -in "${cert_file}" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
     fi
     echo "客户端 YAML:   ${CLIENT_DIR}/reality-${reality_domain}.yaml"
-    echo "VLESS URI:     $(cat "${CLIENT_DIR}/reality-${reality_domain}.uri" 2>/dev/null || true)"
+    local reality_uri
+    reality_uri="$(cat "${CLIENT_DIR}/reality-${reality_domain}.uri" 2>/dev/null || true)"
+    echo "VLESS URI:     $(display_secret "${reality_uri}")"
   else
     echo
     echo "---------- REALITY ----------"
@@ -2682,7 +2802,7 @@ show_nodes() {
     echo "域名:          ${anytls_domain}"
     echo "公网端口:      443"
     echo "传输协议:      AnyTLS over TLS"
-    echo "密码:          ${anytls_password}"
+    echo "密码:          $(display_secret "${anytls_password}")"
     echo "SNI:           ${anytls_domain}"
     echo "ALPN:          h2, http/1.1"
     echo "内部端口:      127.0.0.1:${anytls_port}"
@@ -2690,7 +2810,9 @@ show_nodes() {
       echo "证书到期:      $(openssl x509 -in "${cert_file}" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
     fi
     echo "客户端 YAML:   ${CLIENT_DIR}/anytls-${anytls_domain}.yaml"
-    echo "ANYTLS URI:    $(cat "${CLIENT_DIR}/anytls-${anytls_domain}.uri" 2>/dev/null || true)"
+    local anytls_uri
+    anytls_uri="$(cat "${CLIENT_DIR}/anytls-${anytls_domain}.uri" 2>/dev/null || true)"
+    echo "ANYTLS URI:    $(display_secret "${anytls_uri}")"
     echo "回落说明:      sing-box 当前不支持 HTTPS 回落，仅提供 HTTP 静态站"
   else
     echo
@@ -2706,11 +2828,17 @@ show_nodes() {
 
 install_shortcut() {
   local source_script="${SCRIPT_PATH}"
+  local source_common="${SCRIPT_DIR}/lib/common.sh"
   local source_lib="${SCRIPT_DIR}/lib/static-site.sh"
+  local source_version="${VERSION_FILE}"
   local target_script="${CLI_INSTALL_DIR}/deploy-nginx-proxy-stack.sh"
+  local target_common="${CLI_INSTALL_DIR}/lib/common.sh"
   local target_lib="${CLI_INSTALL_DIR}/lib/static-site.sh"
+  local target_version="${CLI_INSTALL_DIR}/VERSION"
 
+  [[ -f "${source_common}" ]] || { warn "找不到共享模块：${source_common}"; return 1; }
   [[ -f "${source_lib}" ]] || { warn "找不到静态站模块：${source_lib}"; return 1; }
+  [[ -f "${source_version}" ]] || { warn "找不到版本文件：${source_version}"; return 1; }
   install -d -m 0755 "${CLI_INSTALL_DIR}" "${CLI_INSTALL_DIR}/lib" "$(dirname "${CLI_BIN}")" || return 1
   if [[ "$(readlink -f "${source_script}" 2>/dev/null || printf '%s' "${source_script}")" != \
         "$(readlink -f "${target_script}" 2>/dev/null || printf '%s' "${target_script}")" ]]; then
@@ -2719,6 +2847,14 @@ install_shortcut() {
   if [[ "$(readlink -f "${source_lib}" 2>/dev/null || printf '%s' "${source_lib}")" != \
         "$(readlink -f "${target_lib}" 2>/dev/null || printf '%s' "${target_lib}")" ]]; then
     install -m 0644 "${source_lib}" "${target_lib}" || return 1
+  fi
+  if [[ "$(readlink -f "${source_common}" 2>/dev/null || printf '%s' "${source_common}")" != \
+        "$(readlink -f "${target_common}" 2>/dev/null || printf '%s' "${target_common}")" ]]; then
+    install -m 0644 "${source_common}" "${target_common}" || return 1
+  fi
+  if [[ "$(readlink -f "${source_version}" 2>/dev/null || printf '%s' "${source_version}")" != \
+        "$(readlink -f "${target_version}" 2>/dev/null || printf '%s' "${target_version}")" ]]; then
+    install -m 0644 "${source_version}" "${target_version}" || return 1
   fi
 
   local wrapper_tmp wrapper_dir
@@ -3060,6 +3196,11 @@ doctor_certificate() {
   else
     doctor_fail "${protocol} 证书无效、过期或与私钥不匹配：${domain}"
   fi
+  if certificate_renewal_is_configured "${domain}"; then
+    doctor_ok "${protocol} Certbot 自动续期配置有效：${domain}"
+  else
+    doctor_fail "${protocol} Certbot 自动续期配置缺失或无效：${domain}"
+  fi
 }
 
 doctor_http_route() {
@@ -3289,16 +3430,17 @@ show_status() {
   command -v jq >/dev/null 2>&1 || die "未安装 jq，无法读取状态文件。"
 
   echo "================ 节点状态 ================"
-  jq -r '
+  jq -r --arg show "${SHOW_SECRETS}" --arg hidden '<已隐藏，使用 --show-secrets 查看>' '
+    def secret($value): if $show == "1" then $value else $hidden end;
     if .xhttp != null then
-      "XHTTP\n 域名: \(.xhttp.domain)\n UUID: \(.xhttp.uuid)\n 路径: \(.xhttp.path)\n 内部端口: \(.xhttp.port)\n VLESS 加密: "
+      "XHTTP\n 域名: \(.xhttp.domain)\n UUID: \(secret(.xhttp.uuid))\n 路径: \(.xhttp.path)\n 内部端口: \(.xhttp.port)\n VLESS 加密: "
       + (if (.xhttp.decryption // "none") != "none" then "已启用" else "未启用" end)
     else "XHTTP\n  未安装" end,
     if .reality != null then
-      "REALITY\n  域名: \(.reality.domain)\n  UUID: \(.reality.uuid)\n  ShortId: \(.reality.short_id)\n  内部端口: \(.reality.port)"
+      "REALITY\n  域名: \(.reality.domain)\n  UUID: \(secret(.reality.uuid))\n  ShortId: \(.reality.short_id)\n  内部端口: \(.reality.port)"
     else "REALITY\n  未安装" end,
     if .anytls != null then
-      "ANYTLS\n  域名: \(.anytls.domain)\n  密码: \(.anytls.password)\n  内部端口: \(.anytls.port)"
+      "ANYTLS\n  域名: \(.anytls.domain)\n  密码: \(secret(.anytls.password))\n  内部端口: \(.anytls.port)"
     else "ANYTLS\n  未安装" end
   ' "${STATE_FILE}"
 
@@ -3410,21 +3552,30 @@ main() {
   if [[ "${ACTION}" == "bbr" ]]; then
     case "${BBR_ACTION}" in
       status) show_bbr_status; return 0 ;;
-      enable) enable_bbr; return $? ;;
+      enable)
+        require_root
+        acquire_kp_lock "${LOCK_FILE}" "${LOCK_TIMEOUT}"
+        enable_bbr
+        return $?
+        ;;
       *) die "未知 BBR 操作：${BBR_ACTION}" ;;
     esac
   fi
   if [[ "${ACTION}" == "export" ]]; then
+    require_root
+    acquire_kp_lock "${LOCK_FILE}" "${LOCK_TIMEOUT}"
     export_client_config
     return $?
   fi
   if [[ "${ACTION}" == "install-cli" ]]; then
     require_root
+    acquire_kp_lock "${LOCK_FILE}" "${LOCK_TIMEOUT}"
     install_shortcut || die "proxy-stack 快捷命令安装失败。"
     return 0
   fi
 
   require_root
+  acquire_kp_lock "${LOCK_FILE}" "${LOCK_TIMEOUT}"
   trap watch_install_exit EXIT
   require_debian_like
   validate_flags
@@ -3472,9 +3623,11 @@ main() {
 
   TMP_RUNTIME="$(mktemp -d)"
 
-  install_xray_binary
-  ensure_xray_user
-  if [[ "${MODE}" == "all" || "${MODE}" == "anytls" ]] || state_has_node anytls; then
+  if xray_is_in_scope; then
+    install_xray_binary
+    ensure_xray_user
+  fi
+  if anytls_is_in_scope; then
     install_sing_box_binary
     ensure_sing_box_user
   fi
@@ -3500,8 +3653,10 @@ main() {
   validate_unselected_nodes
   deploy_state_nodes
   render_default_https_site
-  render_xray_config
-  write_xray_service
+  if xray_is_in_scope && state_has_xray_nodes "${NEW_STATE_FILE}"; then
+    render_xray_config
+    write_xray_service
+  fi
   render_stream_config
   ensure_stream_include
   test_generated_configs

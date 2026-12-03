@@ -44,6 +44,9 @@ SING_BOX_BIN="${SING_BOX_BIN:-/usr/local/bin/sing-box}"
 SING_BOX_CERT_DIR="${SING_BOX_CERT_DIR:-/etc/sing-box/anytls}"
 CERT_HOOK="${CERT_HOOK:-/etc/letsencrypt/renewal-hooks/deploy/10-proxy-stack-reload-nginx.sh}"
 DEPLOY_SCRIPT="${DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}"
+VERSION_FILE="${KP_VERSION_FILE:-}"
+LOCK_FILE="${KP_LOCK_FILE:-/run/kp-proxy-stack.lock}"
+LOCK_TIMEOUT="${KP_LOCK_TIMEOUT:-30}"
 
 MODE="${MODE:-}"
 ASSUME_YES="${ASSUME_YES:-0}"
@@ -53,6 +56,8 @@ PURGE_XRAY="${PURGE_XRAY:-0}"
 PURGE_SING_BOX="${PURGE_SING_BOX:-0}"
 BACKUP_KEEP="${BACKUP_KEEP:-10}"
 BACKUP_DIR=""
+UNINSTALL_TX_ACTIVE=0
+UNINSTALL_COMMITTED=0
 XHTTP_DOMAIN=""
 REALITY_DOMAIN=""
 ANYTLS_DOMAIN=""
@@ -60,6 +65,12 @@ ANYTLS_DOMAIN=""
 info() { printf '==> %s\n' "$*"; }
 warn() { printf '警告：%s\n' "$*" >&2; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+
+# shellcheck source=lib/common.sh
+source "${SCRIPT_DIR}/lib/common.sh"
+if [[ -z "${VERSION_FILE}" ]]; then
+  VERSION_FILE="$(kp_find_version_file "${SCRIPT_DIR}" || true)"
+fi
 
 usage() {
   cat <<'USAGE'
@@ -81,6 +92,7 @@ usage() {
   --purge-site
   --purge-xray
   --purge-sing-box
+  --version
   -h, --help
 
 默认行为：
@@ -89,6 +101,7 @@ usage() {
   - 全部卸载时停止并移除 xray-proxy-stack.service、sing-box-anytls.service 及其 drop-in
   - 保留证书、静态站和内核二进制，除非指定 purge 参数
   - 删除前备份到 /root/proxy-stack-uninstall-backups
+  - 部分卸载重建失败时自动恢复到卸载前配置
 USAGE
 }
 
@@ -124,6 +137,10 @@ parse_args() {
         usage
         exit 0
         ;;
+      --version)
+        printf 'kp %s\n' "$(kp_read_version "${VERSION_FILE}")"
+        exit 0
+        ;;
       *)
         die "未知参数：$1"
         ;;
@@ -138,9 +155,31 @@ require_root() {
 require_tools() {
   command -v jq >/dev/null 2>&1 || die "未安装 jq。"
   command -v python3 >/dev/null 2>&1 || die "未安装 python3。"
-  [[ "${WEB_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ && "${WEB_ROOT}" != "/" ]] \
-    || die "WEB_ROOT 路径不合法：${WEB_ROOT}"
+  command -v flock >/dev/null 2>&1 || die "未安装 flock，请安装 util-linux。"
+  command -v nginx >/dev/null 2>&1 || die "未安装 nginx。"
+  command -v systemctl >/dev/null 2>&1 || die "当前系统没有 systemd。"
+  if ! [[ "${WEB_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ ]] || ! absolute_path_is_safe "${WEB_ROOT}"; then
+    die "WEB_ROOT 路径不合法：${WEB_ROOT}"
+  fi
   [[ "${BACKUP_KEEP}" =~ ^[1-9][0-9]*$ ]] || die "BACKUP_KEEP 必须是正整数。"
+}
+
+preflight_uninstall() {
+  local needs_rebuild=0
+  case "${MODE}" in
+    xhttp) if state_has reality || state_has anytls; then needs_rebuild=1; fi ;;
+    reality) if state_has xhttp || state_has anytls; then needs_rebuild=1; fi ;;
+    anytls) if state_has xhttp || state_has reality; then needs_rebuild=1; fi ;;
+  esac
+  if ((needs_rebuild == 1)); then
+    [[ -f "${DEPLOY_SCRIPT}" ]] \
+      || die "找不到部署脚本 ${DEPLOY_SCRIPT}，为避免删除后无法重建剩余节点，卸载已取消。"
+    [[ -f "${SCRIPT_DIR}/lib/common.sh" && -f "${SCRIPT_DIR}/lib/static-site.sh" ]] \
+      || die "部署脚本依赖不完整，为避免卸载后无法重建剩余节点，卸载已取消。"
+  fi
+  if [[ "${PURGE_CERT}" == "1" ]] && ! command -v certbot >/dev/null 2>&1; then
+    die "指定了 --purge-cert，但未找到 certbot。"
+  fi
 }
 
 prune_backups() {
@@ -235,35 +274,162 @@ confirm_removal() {
 }
 
 create_backup() {
-  local stamp
+  local stamp file domain site_root
   stamp="$(date +%Y%m%d-%H%M%S)"
   install -d -m 0700 "${BACKUP_ROOT}"
   BACKUP_DIR="$(mktemp -d "${BACKUP_ROOT}/${stamp}.XXXXXX")"
-  install -d -m 0700 "${BACKUP_DIR}/nginx" "${BACKUP_DIR}/xray"
+  install -d -m 0700 \
+    "${BACKUP_DIR}/nginx/sites-available" \
+    "${BACKUP_DIR}/nginx/sites-enabled" \
+    "${BACKUP_DIR}/xray" \
+    "${BACKUP_DIR}/clients" \
+    "${BACKUP_DIR}/static-sites"
 
   [[ -f "${STATE_FILE}" ]] && cp -a "${STATE_FILE}" "${BACKUP_DIR}/state.json"
   [[ -f "${NGINX_CONF}" ]] && cp -a "${NGINX_CONF}" "${BACKUP_DIR}/nginx/nginx.conf"
+  [[ -d "${NGINX_STREAM_DIR}" ]] && cp -a "${NGINX_STREAM_DIR}" "${BACKUP_DIR}/nginx/"
   [[ -f "${XRAY_CONFIG}" ]] && cp -a "${XRAY_CONFIG}" "${BACKUP_DIR}/xray/"
   [[ -f "${XRAY_SERVICE_FILE}" ]] && cp -a "${XRAY_SERVICE_FILE}" "${BACKUP_DIR}/xray/"
   [[ -f "${SING_BOX_CONFIG}" ]] && cp -a "${SING_BOX_CONFIG}" "${BACKUP_DIR}/xray/"
   [[ -f "${SING_BOX_SERVICE_FILE}" ]] && cp -a "${SING_BOX_SERVICE_FILE}" "${BACKUP_DIR}/xray/"
   [[ -d "${SING_BOX_SERVICE_DROPIN_DIR}" ]] && cp -a "${SING_BOX_SERVICE_DROPIN_DIR}" "${BACKUP_DIR}/xray/"
-  [[ -d "${NGINX_STREAM_DIR}" ]] && cp -a "${NGINX_STREAM_DIR}" "${BACKUP_DIR}/nginx/"
+  [[ -d "${SING_BOX_CERT_DIR}" ]] && cp -a "${SING_BOX_CERT_DIR}" "${BACKUP_DIR}/xray/sing-box-certs"
+  [[ -f "${CERT_HOOK}" ]] && cp -a "${CERT_HOOK}" "${BACKUP_DIR}/cert-hook.sh"
 
   shopt -s nullglob
-  local file
   for file in "${NGINX_SITES_AVAILABLE}"/proxy-stack-*; do
-    cp -a "${file}" "${BACKUP_DIR}/nginx/"
+    cp -a "${file}" "${BACKUP_DIR}/nginx/sites-available/"
   done
   for file in "${NGINX_SITES_ENABLED}"/proxy-stack-*; do
-    cp -a "${file}" "${BACKUP_DIR}/nginx/"
+    cp -a "${file}" "${BACKUP_DIR}/nginx/sites-enabled/"
   done
   for file in "${CLIENT_DIR}"/*; do
-    cp -a "${file}" "${BACKUP_DIR}/" 2>/dev/null || true
+    cp -a "${file}" "${BACKUP_DIR}/clients/" 2>/dev/null || true
   done
   shopt -u nullglob
+
+  if [[ "${PURGE_SITE}" == "1" ]]; then
+    for domain in "${XHTTP_DOMAIN}" "${REALITY_DOMAIN}" "${ANYTLS_DOMAIN}"; do
+      [[ -n "${domain}" ]] || continue
+      site_root="${WEB_ROOT}/${domain}"
+      [[ -d "${site_root}" ]] || continue
+      cp -a -- "${site_root}" "${BACKUP_DIR}/static-sites/${domain}"
+    done
+  fi
   prune_backups
   info "卸载前配置已备份到 ${BACKUP_DIR}"
+}
+
+restore_file_from_backup() {
+  local source="$1"
+  local destination="$2"
+  if [[ -e "${source}" || -L "${source}" ]]; then
+    install -d -m 0755 "$(dirname "${destination}")"
+    rm -f -- "${destination}"
+    cp -a -- "${source}" "${destination}"
+  else
+    rm -f -- "${destination}"
+  fi
+}
+
+restore_uninstall_backup() {
+  local file site domain stream_backup xray_config_backup xray_service_backup
+  local sing_box_config_backup sing_box_service_backup dropin_backup
+  stream_backup="${NGINX_STREAM_DIR##*/}"
+  xray_config_backup="${XRAY_CONFIG##*/}"
+  xray_service_backup="${XRAY_SERVICE_FILE##*/}"
+  sing_box_config_backup="${SING_BOX_CONFIG##*/}"
+  sing_box_service_backup="${SING_BOX_SERVICE_FILE##*/}"
+  dropin_backup="${SING_BOX_SERVICE_DROPIN_DIR##*/}"
+
+  warn "卸载失败，正在从 ${BACKUP_DIR} 恢复卸载前配置。"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  fi
+
+  restore_file_from_backup "${BACKUP_DIR}/nginx/nginx.conf" "${NGINX_CONF}"
+  rm -rf -- "${NGINX_STREAM_DIR}"
+  if [[ -d "${BACKUP_DIR}/nginx/${stream_backup}" ]]; then
+    cp -a "${BACKUP_DIR}/nginx/${stream_backup}" "${NGINX_STREAM_DIR}"
+  fi
+
+  rm -f "${NGINX_SITES_AVAILABLE}"/proxy-stack-* "${NGINX_SITES_ENABLED}"/proxy-stack-*
+  shopt -s nullglob
+  for file in "${BACKUP_DIR}/nginx/sites-available"/proxy-stack-*; do
+    cp -a "${file}" "${NGINX_SITES_AVAILABLE}/"
+  done
+  for file in "${BACKUP_DIR}/nginx/sites-enabled"/proxy-stack-*; do
+    cp -a "${file}" "${NGINX_SITES_ENABLED}/"
+  done
+  shopt -u nullglob
+
+  restore_file_from_backup "${BACKUP_DIR}/xray/${xray_config_backup}" "${XRAY_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/xray/${xray_service_backup}" "${XRAY_SERVICE_FILE}"
+  restore_file_from_backup "${BACKUP_DIR}/xray/${sing_box_config_backup}" "${SING_BOX_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/xray/${sing_box_service_backup}" "${SING_BOX_SERVICE_FILE}"
+  rm -rf -- "${SING_BOX_SERVICE_DROPIN_DIR}"
+  if [[ -d "${BACKUP_DIR}/xray/${dropin_backup}" ]]; then
+    cp -a "${BACKUP_DIR}/xray/${dropin_backup}" "${SING_BOX_SERVICE_DROPIN_DIR}"
+  fi
+  rm -rf -- "${SING_BOX_CERT_DIR}"
+  if [[ -d "${BACKUP_DIR}/xray/sing-box-certs" ]]; then
+    cp -a "${BACKUP_DIR}/xray/sing-box-certs" "${SING_BOX_CERT_DIR}"
+  fi
+  restore_file_from_backup "${BACKUP_DIR}/cert-hook.sh" "${CERT_HOOK}"
+
+  rm -rf -- "${CLIENT_DIR}"
+  install -d -m 0700 "${CLIENT_DIR}"
+  shopt -s nullglob
+  for file in "${BACKUP_DIR}/clients"/*; do
+    cp -a "${file}" "${CLIENT_DIR}/"
+  done
+  shopt -u nullglob
+
+  shopt -s nullglob
+  for site in "${BACKUP_DIR}/static-sites"/*; do
+    domain="${site##*/}"
+    validate_domain "${domain}" || die "备份中的静态站域名不合法：${domain}"
+    rm -rf -- "${WEB_ROOT:?}/${domain}"
+    cp -a -- "${site}" "${WEB_ROOT}/${domain}"
+  done
+  shopt -u nullglob
+
+  restore_file_from_backup "${BACKUP_DIR}/state.json" "${STATE_FILE}"
+
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [[ -f "${STATE_FILE}" ]] && jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null 2>&1; then
+      systemctl enable "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+      systemctl restart "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 \
+        || warn "旧 Xray 服务恢复失败。"
+    fi
+    if [[ -f "${STATE_FILE}" ]] && jq -e '.anytls != null' "${STATE_FILE}" >/dev/null 2>&1; then
+      systemctl enable "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+      systemctl restart "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 \
+        || warn "旧 sing-box 服务恢复失败。"
+    fi
+  fi
+
+  if command -v nginx >/dev/null 2>&1; then
+    if nginx -t >/dev/null 2>&1; then
+      systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 \
+        || warn "旧 Nginx 配置恢复后重载失败。"
+    else
+      warn "旧 Nginx 配置恢复后未通过 nginx -t，请立即检查 ${BACKUP_DIR}。"
+    fi
+  fi
+  warn "卸载前配置回滚完成；备份仍保留在 ${BACKUP_DIR}。"
+}
+
+watch_uninstall_exit() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  if ((rc != 0 && UNINSTALL_TX_ACTIVE == 1 && UNINSTALL_COMMITTED == 0)); then
+    restore_uninstall_backup
+  fi
+  exit "${rc}"
 }
 
 remove_site_config() {
@@ -339,13 +505,13 @@ invoke_remaining_deployment() {
   remaining_x="$(state_domain xhttp)"
   remaining_r="$(state_domain reality)"
   remaining_a="$(state_domain anytls)"
-  local -a args=(install --mode "${mode}")
+  local -a args=(install --mode "${mode}" --no-install-cli)
   [[ -n "${remaining_x}" ]] && args+=(--xhttp-domain "${remaining_x}")
   [[ -n "${remaining_r}" ]] && args+=(--reality-domain "${remaining_r}")
   [[ -n "${remaining_a}" ]] && args+=(--anytls-domain "${remaining_a}")
 
   info "重建剩余节点配置：${mode}"
-  SKIP_CERT_DRY_RUN=1 bash "${DEPLOY_SCRIPT}" "${args[@]}"
+  KP_LOCK_HELD=1 SKIP_CERT_DRY_RUN=1 bash "${DEPLOY_SCRIPT}" "${args[@]}"
 }
 
 remove_anytls_runtime() {
@@ -363,15 +529,16 @@ remove_anytls_runtime() {
 
 remove_stream_include() {
   [[ -f "${NGINX_CONF}" ]] || return 0
-  python3 - "${NGINX_CONF}" <<'PY'
+  python3 - "${NGINX_CONF}" "${NGINX_STREAM_FILE}" <<'PY'
 import re
 import sys
 from pathlib import Path
 path = Path(sys.argv[1])
+include_path = sys.argv[2]
 text = path.read_text(encoding="utf-8")
 text = re.sub(
     r"\n# BEGIN proxy-stack managed stream include\n"
-    r"include /etc/nginx/proxy-stack/stream\.conf;\n"
+    r"include " + re.escape(include_path) + r";\n"
     r"# END proxy-stack managed stream include\n",
     "\n",
     text,
@@ -416,15 +583,6 @@ full_uninstall() {
   rmdir "${CLIENT_DIR}" 2>/dev/null || true
   rm -f "${STATE_FILE}"
 
-  if [[ "${PURGE_XRAY}" == "1" ]]; then
-    info "删除 Xray 二进制"
-    rm -f "${XRAY_BIN}"
-  fi
-  if [[ "${PURGE_SING_BOX}" == "1" ]]; then
-    info "删除 sing-box 二进制"
-    rm -f "${SING_BOX_BIN}"
-  fi
-
   if command -v nginx >/dev/null 2>&1; then
     nginx -t
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx; then
@@ -443,6 +601,8 @@ main() {
     choose_mode
   fi
   validate_mode
+  acquire_kp_lock "${LOCK_FILE}" "${LOCK_TIMEOUT}"
+  trap watch_uninstall_exit EXIT
 
   if [[ ! -f "${STATE_FILE}" ]]; then
     if [[ "${MODE}" == "all" ]]; then
@@ -453,7 +613,7 @@ main() {
   fi
 
   resolve_targets
-  local needed=0 remaining
+  local needed=0 remaining full_teardown=0
   if [[ "${MODE}" == "all" ]]; then
     needed=1
   elif [[ "${MODE}" == "xhttp" ]] && state_has xhttp; then
@@ -469,44 +629,62 @@ main() {
     return 0
   fi
 
+  preflight_uninstall
   confirm_removal
   create_backup
+  UNINSTALL_TX_ACTIVE=1
 
   if [[ "${MODE}" == "xhttp" || "${MODE}" == "all" ]]; then
     remove_site_config xhttp "${XHTTP_DOMAIN}"
     remove_clients xhttp "${XHTTP_DOMAIN}"
-    purge_certificate "${XHTTP_DOMAIN}"
-    purge_static_site "${XHTTP_DOMAIN}"
   fi
   if [[ "${MODE}" == "reality" || "${MODE}" == "all" ]]; then
     remove_site_config reality "${REALITY_DOMAIN}"
     remove_clients reality "${REALITY_DOMAIN}"
-    purge_certificate "${REALITY_DOMAIN}"
-    purge_static_site "${REALITY_DOMAIN}"
   fi
   if [[ "${MODE}" == "anytls" || "${MODE}" == "all" ]]; then
     remove_site_config anytls "${ANYTLS_DOMAIN}"
     remove_clients anytls "${ANYTLS_DOMAIN}"
     remove_anytls_runtime
-    purge_certificate "${ANYTLS_DOMAIN}"
-    purge_static_site "${ANYTLS_DOMAIN}"
   fi
 
   if [[ "${MODE}" == "all" ]]; then
     full_uninstall
-    info "全部卸载完成。配置备份：${BACKUP_DIR}"
-    return 0
+    full_teardown=1
+  else
+    [[ -f "${STATE_FILE}" ]] || die "状态文件遗失，无法继续移除节点。"
+    update_state_after_removal
+    remaining="$(remaining_mode)"
+
+    if [[ -z "${remaining}" ]]; then
+      info "已无剩余节点，移除共享代理栈。"
+      full_uninstall
+      full_teardown=1
+    else
+      invoke_remaining_deployment
+    fi
   fi
 
-  [[ -f "${STATE_FILE}" ]] || die "状态文件遗失，无法继续移除节点。"
-  update_state_after_removal
-  remaining="$(remaining_mode)"
-
-  if [[ -z "${remaining}" ]]; then
-    info "已无剩余节点，移除共享代理栈。"
-    full_uninstall
-  else
-    invoke_remaining_deployment
+  UNINSTALL_COMMITTED=1
+  if [[ "${MODE}" == "xhttp" || "${MODE}" == "all" ]]; then
+    purge_certificate "${XHTTP_DOMAIN}"
+    purge_static_site "${XHTTP_DOMAIN}" || warn "XHTTP 静态站清理失败：${XHTTP_DOMAIN}"
+  fi
+  if [[ "${MODE}" == "reality" || "${MODE}" == "all" ]]; then
+    purge_certificate "${REALITY_DOMAIN}"
+    purge_static_site "${REALITY_DOMAIN}" || warn "REALITY 静态站清理失败：${REALITY_DOMAIN}"
+  fi
+  if [[ "${MODE}" == "anytls" || "${MODE}" == "all" ]]; then
+    purge_certificate "${ANYTLS_DOMAIN}"
+    purge_static_site "${ANYTLS_DOMAIN}" || warn "AnyTLS 静态站清理失败：${ANYTLS_DOMAIN}"
+  fi
+  if ((full_teardown == 1)) && [[ "${PURGE_XRAY}" == "1" ]]; then
+    info "删除 Xray 二进制"
+    rm -f "${XRAY_BIN}" || warn "Xray 二进制删除失败：${XRAY_BIN}"
+  fi
+  if ((full_teardown == 1)) && [[ "${PURGE_SING_BOX}" == "1" ]]; then
+    info "删除 sing-box 二进制"
+    rm -f "${SING_BOX_BIN}" || warn "sing-box 二进制删除失败：${SING_BOX_BIN}"
   fi
 
   info "节点卸载完成。配置备份：${BACKUP_DIR}"

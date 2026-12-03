@@ -1,5 +1,7 @@
 # kp
 
+当前版本：`0.2.0`
+
 Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI 在同一台服务器上复用公网 443：
 
 - XHTTP：Nginx TLS + XHTTP packet-up
@@ -11,15 +13,29 @@ Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI �
 
 ## 支持环境
 
-- Debian / Ubuntu
-- systemd
+- Debian 11+ / Ubuntu 20.04+
+- systemd 245+
+- Nginx 1.18+，包含 `ngx_stream_module`
+- x86_64/amd64 或 aarch64/arm64
+- Bash、util-linux、curl、jq、OpenSSL、Certbot
 - 公网 80/TCP、443/TCP
 - 全新服务器或未占用 80/443 的服务器
+- 三个域名已解析到服务器，并允许 Let's Encrypt HTTP-01 验证
 
 ## 一键安装
 
 ```bash
 curl -fsSL https://github.com/somekitchen/kp/raw/refs/heads/main/install.sh | sudo bash
+```
+
+默认安装器跟随 `main` 分支，便于快速安装最新版本。生产环境建议固定发布归档并校验摘要：
+
+```bash
+curl -fsSL -o /tmp/install-kp.sh \
+  https://github.com/somekitchen/kp/raw/refs/tags/v0.2.0/install.sh
+sudo KP_ARCHIVE_URL=https://github.com/somekitchen/kp/releases/download/v0.2.0/kp-v0.2.0.tar.gz \
+  KP_ARCHIVE_SHA256=<发布归档的 SHA-256> \
+  bash /tmp/install-kp.sh
 ```
 
 安装后使用 `kl`：
@@ -55,6 +71,7 @@ sudo kl install \
 sudo kl
 sudo kl status
 sudo kl nodes
+sudo kl nodes --show-secrets
 sudo kl doctor
 kl bbr
 sudo kl bbr enable
@@ -62,11 +79,14 @@ sudo kl export --format clash
 sudo kl export --format surge --output ./surge-nodes.conf
 sudo kl export --format uri
 sudo kl export --format json --output ./nodes.json
+kl version
 ```
 
 `sudo kl` 或 `sudo kl menu` 会打开数字交互菜单，可直接选择安装、查看状态、BBR、导出和卸载操作。
 
 快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export、`m`=menu。
+
+`status` 和 `nodes` 默认隐藏 UUID、密码、VLESS Encryption 参数和完整节点 URI。需要在终端显示这些凭据时，显式添加 `--show-secrets` 或设置 `SHOW_SECRETS=1`。
 
 `kl bbr` 只查看 BBR 状态；`sudo kl bbr enable`（或 `sudo kl b enable`）会加载 BBR、将默认队列切换为 `fq`、启用 `bbr` 拥塞控制，并写入 `/etc/sysctl.d/99-proxy-stack-bbr.conf` 持久化。
 
@@ -95,15 +115,22 @@ sudo kl uninstall --yes
 sudo kl uninstall --mode xhttp --yes
 ```
 
+部分卸载会先备份当前状态，再删除选中节点并重建剩余节点。如果重建失败，会自动恢复卸载前的 Nginx、Xray、sing-box、状态文件、客户端配置和静态站；证书、静态站与核心二进制的 `--purge-*` 删除只在卸载成功后执行。
+
 ## 配置与状态
 
 - 状态文件：`/etc/nginx-proxy-stack/state.json`
 - 客户端配置：`/root/proxy-stack-clients`
 - 部署备份：`/etc/nginx-proxy-stack/backups`
+- 卸载备份：`/root/proxy-stack-uninstall-backups`
 - 快捷命令：`/usr/local/bin/kl`
 - 已安装脚本：`/usr/local/lib/kp`
 
 状态文件和客户端配置包含敏感凭据，权限仅允许 root 读取。
+
+安装、卸载、配置导出、快捷命令更新和 BBR 修改共用 `/run/kp-proxy-stack.lock`。已有 kp 操作执行时会等待最多 30 秒，避免并发修改状态和服务。可通过 `KP_LOCK_FILE` 和 `KP_LOCK_TIMEOUT` 调整。
+
+复用已有证书时，kp 会同时验证证书域名、私钥匹配、有效期和 Certbot renewal 配置；`kl doctor` 也会检查自动续期配置是否有效。
 
 ## 静态伪装站
 
@@ -137,4 +164,17 @@ sudo STATIC_SITE_SOURCE_ROOT=/srv/proxy-sites \
 - sing-box 1.13+ 已移除入站 PROXY protocol 支持；AnyTLS 通过本机 Nginx stream relay 消费 PROXY 头，真实 IP 可从入口审计日志获取。
 - 入口审计日志默认写入 `/var/log/nginx/proxy-stack-stream.log`；设置 `STREAM_CONN_LIMIT` 可启用按真实 IP 的并发连接限制（`0` 表示不限制）。
 - 默认固定 Xray 与 sing-box 版本，避免自动升级导致配置不可复现。
-- 部署失败会尝试从本次备份自动回滚。
+- 部署失败会从本次备份自动回滚；部分卸载失败也会恢复到卸载前状态。
+- 支持的安装模式只安装和重启本次涉及的协议组件，不会因 AnyTLS 安装或修复而无谓重启 Xray。
+- 核心二进制使用 GitHub Release 摘要校验；固定版本安装时建议同时设置 `KP_ARCHIVE_SHA256`。
+
+## 开发与测试
+
+```bash
+shellcheck -x install.sh scripts/*.sh scripts/lib/*.sh tests/run.sh
+bash tests/run.sh
+```
+
+CI 会在每次 push 和 pull request 时执行 Bash 语法检查、ShellCheck 和自动化测试。发布时使用与 `VERSION` 一致的 `vX.Y.Z` 标签，GitHub Release 工作流会生成源码归档与 SHA-256 文件。
+
+项目采用 MIT License。

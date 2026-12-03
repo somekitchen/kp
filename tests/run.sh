@@ -1,0 +1,373 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+# Subshell assignments are intentional: each test gets an isolated environment.
+# shellcheck disable=SC2030,SC2031
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP_ROOT="$(mktemp -d)"
+TESTS=0
+FAILURES=0
+CURRENT_TEST=""
+
+cleanup() {
+  rm -rf -- "${TMP_ROOT}"
+}
+trap cleanup EXIT
+
+pass() {
+  printf 'ok - %s\n' "${CURRENT_TEST}"
+}
+
+fail() {
+  printf 'not ok - %s: %s\n' "${CURRENT_TEST}" "$*" >&2
+  exit 1
+}
+
+assert_eq() {
+  local expected="$1"
+  local actual="$2"
+  [[ "${expected}" == "${actual}" ]] || fail "expected '${expected}', got '${actual}'"
+}
+
+assert_file_contains() {
+  local file="$1"
+  local expected="$2"
+  [[ -f "${file}" ]] || fail "missing file: ${file}"
+  grep -Fq -- "${expected}" "${file}" || fail "${file} does not contain '${expected}'"
+}
+
+run_test() {
+  local name="$1"
+  shift
+  TESTS=$((TESTS + 1))
+  CURRENT_TEST="${name}"
+  if ("$@"); then
+    pass
+  else
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+test_shell_syntax() {
+  local file
+  for file in "${ROOT_DIR}"/install.sh "${ROOT_DIR}"/scripts/*.sh "${ROOT_DIR}"/scripts/lib/*.sh; do
+    bash -n "${file}" || fail "syntax error in ${file}"
+  done
+}
+
+test_version() {
+  local expected actual
+  expected="$(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")"
+  actual="$(bash "${ROOT_DIR}/scripts/kl.sh" version)"
+  assert_eq "kp ${expected}" "${actual}"
+}
+
+test_local_installer_manifest() {
+  local base="${TMP_ROOT}/installer"
+  local fake_bin="${base}/bin"
+  mkdir -p "${fake_bin}"
+  cat >"${fake_bin}/flock" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+  chmod 0755 "${fake_bin}/flock"
+
+  PATH="${fake_bin}:${PATH}" \
+    KP_ALLOW_NONROOT=1 \
+    KP_INSTALL_DIR="${base}/lib/kp" \
+    KP_BIN="${base}/bin/kl" \
+    KP_LOCK_FILE="${base}/kp.lock" \
+    bash "${ROOT_DIR}/install.sh" >/dev/null
+
+  [[ -x "${base}/bin/kl" ]]
+  [[ -f "${base}/lib/kp/scripts/lib/common.sh" ]]
+  [[ -f "${base}/lib/kp/VERSION" ]]
+  assert_eq "kp $(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")" "$("${base}/bin/kl" version)"
+}
+
+test_kl_error_propagation() {
+  local fake
+  fake="${TMP_ROOT}/fake-deploy.sh"
+  cat >"${fake}" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 7
+SCRIPT
+  chmod 0755 "${fake}"
+
+  local rc
+  set +e
+  KL_DEPLOY_SCRIPT="${fake}" bash -c 'source "$1"; run_deploy_action install' _ "${ROOT_DIR}/scripts/kl.sh" >/dev/null 2>&1
+  rc=$?
+  set -e
+  assert_eq 7 "${rc}"
+}
+
+test_uninstall_error_propagation() {
+  local fake
+  fake="${TMP_ROOT}/fake-uninstall.sh"
+  cat >"${fake}" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 9
+SCRIPT
+  chmod 0755 "${fake}"
+
+  local rc
+  set +e
+  KL_UNINSTALL_SCRIPT="${fake}" bash -c 'source "$1"; run_uninstall_action --mode xhttp' _ "${ROOT_DIR}/scripts/kl.sh" >/dev/null 2>&1
+  rc=$?
+  set -e
+  assert_eq 9 "${rc}"
+}
+
+test_secret_redaction() {
+  (
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/lib/common.sh"
+    SHOW_SECRETS=0
+    assert_eq '<已隐藏，使用 --show-secrets 查看>' "$(display_secret 'secret-value')"
+    SHOW_SECRETS=1
+    assert_eq 'secret-value' "$(display_secret 'secret-value')"
+    absolute_path_is_safe /var/www
+    if absolute_path_is_safe /var/www/..; then
+      fail "parent traversal path was accepted"
+    fi
+    if absolute_path_is_safe /; then
+      fail "root path was accepted as a managed directory"
+    fi
+    assert_eq "${ROOT_DIR}/VERSION" "$(kp_find_version_file "${ROOT_DIR}/scripts")"
+  )
+}
+
+test_process_lock() {
+  (
+    command -v flock >/dev/null 2>&1 || return 0
+    local lock_file="${TMP_ROOT}/process.lock"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/lib/common.sh"
+    die() { return 42; }
+    exec 8>"${lock_file}"
+    flock -n 8
+    if acquire_kp_lock "${lock_file}" 1; then
+      fail "acquired an already-held lock"
+    fi
+    KP_LOCK_HELD=1 acquire_kp_lock "${lock_file}" 1
+  )
+}
+
+test_certificate_renewal_detection() {
+  (
+    local renewal_dir="${TMP_ROOT}/renewal"
+    local fake_bin="${TMP_ROOT}/certbot-bin"
+    mkdir -p "${renewal_dir}" "${fake_bin}"
+    printf '[renewalparams]\n' >"${renewal_dir}/x.example.com.conf"
+    cat >"${fake_bin}/certbot" <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'Certificate Name: x.example.com\n'
+SCRIPT
+    chmod 0755 "${fake_bin}/certbot"
+    export PATH="${fake_bin}:${PATH}"
+    export CERTBOT_RENEWAL_DIR="${renewal_dir}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    certificate_renewal_is_configured x.example.com
+    rm -f "${renewal_dir}/x.example.com.conf"
+    if certificate_renewal_is_configured x.example.com; then
+      fail "missing renewal file was accepted"
+    fi
+  )
+}
+
+test_config_builders() {
+  (
+    local state="${TMP_ROOT}/state.json"
+    jq -n '{
+      version: 2,
+      https_port: 8443,
+      https_fallback_port: 8446,
+      anytls_relay_port: 8447,
+      xhttp: {
+        domain: "x.example.com",
+        uuid: "11111111-1111-4111-8111-111111111111",
+        path: "/abc/",
+        node_name: "X",
+        port: 10880,
+        mode: "packet-up",
+        site_variant: 1,
+        decryption: "none"
+      },
+      reality: {
+        domain: "r.example.com",
+        uuid: "22222222-2222-4222-8222-222222222222",
+        node_name: "R",
+        port: 8444,
+        private_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        public_key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        short_id: "abcd",
+        flow: "xtls-rprx-vision",
+        site_variant: 2
+      },
+      anytls: {
+        domain: "a.example.com",
+        password: "abcdefghijklmnopqrstuvwx",
+        node_name: "A",
+        port: 8445,
+        site_variant: 3
+      }
+    }' >"${state}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    build_xray_config_json "${state}" | jq -e '.inbounds | length == 2' >/dev/null
+    build_anytls_config_json a.example.com secret1234567890 8445 /tmp/full.pem /tmp/key.pem \
+      | jq -e '.inbounds[0].type == "anytls"' >/dev/null
+  )
+}
+
+test_protocol_scope() {
+  (
+    local state="${TMP_ROOT}/scope-state.json"
+    local anytls_state="${TMP_ROOT}/scope-anytls-state.json"
+    printf '%s\n' '{"xhttp":{"domain":"x.example.com"},"reality":null,"anytls":null}' >"${state}"
+    printf '%s\n' '{"xhttp":null,"reality":null,"anytls":{"domain":"a.example.com"}}' >"${anytls_state}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    NEW_STATE_FILE="${state}"
+    MODE=anytls
+    REPAIR_EXISTING=0
+    if xray_is_in_scope; then
+      fail "AnyTLS-only install unexpectedly manages Xray"
+    fi
+    anytls_is_in_scope || fail "AnyTLS-only install should manage AnyTLS"
+    REPAIR_EXISTING=1
+    xray_is_in_scope || fail "repair-existing should include existing Xray nodes"
+
+    NEW_STATE_FILE="${anytls_state}"
+    MODE=xhttp
+    REPAIR_EXISTING=0
+    xray_is_in_scope || fail "XHTTP install should manage Xray"
+    if anytls_is_in_scope; then
+      fail "XHTTP-only install unexpectedly manages AnyTLS"
+    fi
+    REPAIR_EXISTING=1
+    anytls_is_in_scope || fail "repair-existing should include existing AnyTLS nodes"
+  )
+}
+
+test_uninstall_backup_restore() {
+  (
+    local base="${TMP_ROOT}/uninstall"
+    local fake_bin="${TMP_ROOT}/system-bin"
+    mkdir -p "${fake_bin}"
+    cat >"${fake_bin}/systemctl" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+    cat >"${fake_bin}/nginx" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+    chmod 0755 "${fake_bin}/systemctl" "${fake_bin}/nginx"
+    export PATH="${fake_bin}:${PATH}"
+
+    export STATE_DIR="${base}/etc/state"
+    export STATE_FILE="${STATE_DIR}/state.json"
+    export BACKUP_ROOT="${base}/backups"
+    export CLIENT_DIR="${base}/clients"
+    export WEB_ROOT="${base}/www"
+    export NGINX_CONF="${base}/nginx/nginx.conf"
+    export NGINX_SITES_AVAILABLE="${base}/nginx/sites-available"
+    export NGINX_SITES_ENABLED="${base}/nginx/sites-enabled"
+    export NGINX_STREAM_DIR="${base}/nginx/stream"
+    export NGINX_STREAM_FILE="${NGINX_STREAM_DIR}/stream.conf"
+    export XRAY_CONFIG="${base}/xray/proxy-stack.json"
+    export XRAY_SERVICE_FILE="${base}/systemd/xray-proxy-stack.service"
+    export SING_BOX_CONFIG="${base}/sing-box/anytls.json"
+    export SING_BOX_SERVICE_FILE="${base}/systemd/sing-box-anytls.service"
+    export SING_BOX_SERVICE_DROPIN_DIR="${SING_BOX_SERVICE_FILE}.d"
+    export SING_BOX_CERT_DIR="${base}/sing-box/certs"
+    export CERT_HOOK="${base}/letsencrypt/10-reload.sh"
+    export PURGE_SITE=1
+
+    mkdir -p \
+      "${STATE_DIR}" "${CLIENT_DIR}" "${WEB_ROOT}/x.example.com" \
+      "${NGINX_SITES_AVAILABLE}" "${NGINX_SITES_ENABLED}" "${NGINX_STREAM_DIR}" \
+      "${XRAY_CONFIG%/*}" "${XRAY_SERVICE_FILE%/*}" "${SING_BOX_CONFIG%/*}" \
+      "${SING_BOX_SERVICE_DROPIN_DIR}" "${SING_BOX_CERT_DIR}" "${CERT_HOOK%/*}"
+    printf '%s\n' '{"xhttp":{"domain":"x.example.com"},"reality":null,"anytls":null}' >"${STATE_FILE}"
+    printf '%s\n' 'events {}' >"${NGINX_CONF}"
+    printf '%s\n' 'stream {}' >"${NGINX_STREAM_FILE}"
+    printf '%s\n' 'site-config' >"${NGINX_SITES_AVAILABLE}/proxy-stack-xhttp-x.example.com.conf"
+    printf '%s\n' 'enabled-config' >"${NGINX_SITES_ENABLED}/proxy-stack-xhttp-x.example.com.conf"
+    printf '%s\n' 'xray-config' >"${XRAY_CONFIG}"
+    printf '%s\n' 'xray-service' >"${XRAY_SERVICE_FILE}"
+    printf '%s\n' 'sing-box-config' >"${SING_BOX_CONFIG}"
+    printf '%s\n' 'sing-box-service' >"${SING_BOX_SERVICE_FILE}"
+    printf '%s\n' 'dropin' >"${SING_BOX_SERVICE_DROPIN_DIR}/override.conf"
+    printf '%s\n' 'anytls-cert' >"${SING_BOX_CERT_DIR}/fullchain.pem"
+    printf '%s\n' 'hook' >"${CERT_HOOK}"
+    printf '%s\n' 'client' >"${CLIENT_DIR}/xhttp-x.example.com.yaml"
+    printf '%s\n' 'static-site' >"${WEB_ROOT}/x.example.com/index.html"
+
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/uninstall-nginx-xhttp-reality.sh"
+    XHTTP_DOMAIN="x.example.com"
+    REALITY_DOMAIN=""
+    ANYTLS_DOMAIN=""
+    create_backup >/dev/null
+
+    printf '%s\n' 'mutated' >"${STATE_FILE}"
+    printf '%s\n' 'mutated' >"${NGINX_CONF}"
+    rm -f "${NGINX_SITES_AVAILABLE}/proxy-stack-xhttp-x.example.com.conf" \
+      "${NGINX_SITES_ENABLED}/proxy-stack-xhttp-x.example.com.conf" \
+      "${XRAY_CONFIG}" "${XRAY_SERVICE_FILE}" "${SING_BOX_CONFIG}" \
+      "${SING_BOX_SERVICE_FILE}" "${CERT_HOOK}" "${CLIENT_DIR}/xhttp-x.example.com.yaml"
+    rm -rf -- "${SING_BOX_CERT_DIR}"
+    rm -rf -- "${WEB_ROOT}/x.example.com"
+
+    restore_uninstall_backup >/dev/null 2>&1
+    assert_file_contains "${STATE_FILE}" 'x.example.com'
+    assert_file_contains "${NGINX_CONF}" 'events {}'
+    assert_file_contains "${NGINX_SITES_AVAILABLE}/proxy-stack-xhttp-x.example.com.conf" 'site-config'
+    assert_file_contains "${XRAY_CONFIG}" 'xray-config'
+    assert_file_contains "${SING_BOX_CERT_DIR}/fullchain.pem" 'anytls-cert'
+    assert_file_contains "${CLIENT_DIR}/xhttp-x.example.com.yaml" 'client'
+    assert_file_contains "${WEB_ROOT}/x.example.com/index.html" 'static-site'
+  )
+}
+
+test_uninstall_failure_triggers_restore() {
+  (
+    local marker="${TMP_ROOT}/restore-called"
+    local rc
+    set +e
+    (
+      # shellcheck disable=SC1091
+      source "${ROOT_DIR}/scripts/uninstall-nginx-xhttp-reality.sh"
+      # shellcheck disable=SC2329
+      restore_uninstall_backup() { printf 'restored\n' >"${marker}"; }
+      UNINSTALL_TX_ACTIVE=1
+      UNINSTALL_COMMITTED=0
+      trap watch_uninstall_exit EXIT
+      false
+    )
+    rc=$?
+    set -e
+    [[ "${rc}" -eq 1 ]] || fail "expected failed uninstall to return 1, got ${rc}"
+  )
+  [[ -f "${TMP_ROOT}/restore-called" ]]
+}
+
+run_test 'shell syntax' test_shell_syntax
+run_test 'version command' test_version
+run_test 'local installer manifest' test_local_installer_manifest
+run_test 'kl deploy error propagation' test_kl_error_propagation
+run_test 'kl uninstall error propagation' test_uninstall_error_propagation
+run_test 'secret redaction' test_secret_redaction
+run_test 'process lock' test_process_lock
+run_test 'certificate renewal detection' test_certificate_renewal_detection
+run_test 'config builders' test_config_builders
+run_test 'protocol scope' test_protocol_scope
+run_test 'uninstall backup restore' test_uninstall_backup_restore
+run_test 'uninstall failure triggers restore' test_uninstall_failure_triggers_restore
+
+printf '\n%d tests, %d failures\n' "${TESTS}" "${FAILURES}"
+((FAILURES == 0))

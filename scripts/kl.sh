@@ -7,6 +7,12 @@ DEPLOY_SCRIPT="${KL_DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}"
 UNINSTALL_SCRIPT="${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-nginx-xhttp-reality.sh}"
 STATE_FILE="${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}"
 EXPORT_DIR="${KL_EXPORT_DIR:-/root/kp-exports}"
+VERSION_FILE="${KP_VERSION_FILE:-}"
+
+source "${SCRIPT_DIR}/lib/common.sh"
+if [[ -z "${VERSION_FILE}" ]]; then
+  VERSION_FILE="$(kp_find_version_file "${SCRIPT_DIR}" || true)"
+fi
 
 usage() {
   cat <<'USAGE'
@@ -21,9 +27,11 @@ kl - kp 代理栈管理
   sudo kl uninstall [--mode MODE] [--yes]
   sudo kl status
   sudo kl nodes
+  sudo kl nodes --show-secrets
   sudo kl doctor
   kl bbr [status|enable]
   sudo kl export --format FORMAT [--output FILE]
+  kl version
 
 参数：
   MODE: all / xhttp / reality / anytls
@@ -57,19 +65,21 @@ menu_pause() {
 run_deploy_action() {
   if bash "${DEPLOY_SCRIPT}" "$@"; then
     return 0
+  else
+    local rc=$?
+    echo "操作失败，退出码：${rc}" >&2
+    return "${rc}"
   fi
-  local rc=$?
-  echo "操作失败，退出码：${rc}" >&2
-  return "${rc}"
 }
 
 run_uninstall_action() {
   if bash "${UNINSTALL_SCRIPT}" "$@"; then
     return 0
+  else
+    local rc=$?
+    echo "操作失败，退出码：${rc}" >&2
+    return "${rc}"
   fi
-  local rc=$?
-  echo "操作失败，退出码：${rc}" >&2
-  return "${rc}"
 }
 
 menu_install() {
@@ -299,29 +309,33 @@ MENU
   done
 }
 
-if (($# == 0)); then
-  if [[ -t 0 && -t 1 ]]; then
-    interactive_menu
-  else
-    usage
+kl_main() {
+  if (($# == 0)); then
+    if [[ -t 0 && -t 1 ]]; then
+      interactive_menu
+    else
+      usage
+    fi
+    exit $?
   fi
-  exit $?
-fi
 
-has_mode=0
-for arg in "$@"; do
-  if [[ "${arg}" == "--mode" || "${arg}" == --mode=* ]]; then
-    has_mode=1
-    break
-  fi
-done
+  has_mode=0
+  for arg in "$@"; do
+    if [[ "${arg}" == "--mode" || "${arg}" == --mode=* ]]; then
+      has_mode=1
+      break
+    fi
+  done
 
-case "${1:-help}" in
+  case "${1:-help}" in
   menu|m)
     interactive_menu
     ;;
   help|h|-h|--help)
     usage
+    ;;
+  version|--version)
+    printf 'kp %s\n' "$(kp_read_version "${VERSION_FILE}")"
     ;;
   install|i)
     shift
@@ -367,8 +381,13 @@ case "${1:-help}" in
   "")
     usage
     ;;
-  *)
-    [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
-    exec bash "${DEPLOY_SCRIPT}" "$@"
-    ;;
-esac
+    *)
+      [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
+      exec bash "${DEPLOY_SCRIPT}" "$@"
+      ;;
+  esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  kl_main "$@"
+fi
