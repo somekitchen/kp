@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file.
 - Automated tests, ShellCheck configuration, and GitHub Actions CI.
 - Version command, release workflow, source archive checksum verification, and MIT license.
 - URI-only node-list export via `kl export --format list`, one `vless://` or `anytls://` per line.
+- Interactive Web management UI prototype with overview, deployment wizard, node management, export preview, logs, and responsive layout.
 
 ### Fixed
 

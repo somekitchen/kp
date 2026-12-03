@@ -181,3 +181,19 @@ bash tests/run.sh
 CI 会在每次 push 和 pull request 时执行 Bash 语法检查、ShellCheck 和自动化测试。发布时使用与 `VERSION` 一致的 `vX.Y.Z` 标签，GitHub Release 工作流会生成源码归档与 SHA-256 文件。
 
 项目采用 MIT License。
+
+## Web UI 原型
+
+`web/` 目录包含可交互的管理面板原型，覆盖总览、部署向导、节点管理、配置导出、运行日志和系统设置：
+
+```bash
+python3 -m http.server 4173 --bind 127.0.0.1 -d web
+```
+
+浏览器打开：
+
+```text
+http://127.0.0.1:4173
+```
+
+当前 UI 使用模拟数据，不连接真实服务器，也不会执行部署、证书或卸载操作。后端接入前应保持面板仅绑定本机，并通过 SSH 隧道访问。

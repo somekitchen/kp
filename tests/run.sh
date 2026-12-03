@@ -85,6 +85,19 @@ SCRIPT
   assert_eq "kp $(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")" "$("${base}/bin/kl" version)"
 }
 
+test_web_ui_assets() {
+  local file
+  for file in web/index.html web/styles.css web/app.js web/README.md; do
+    [[ -s "${ROOT_DIR}/${file}" ]] || fail "missing web asset: ${file}"
+  done
+  grep -Fq './styles.css' "${ROOT_DIR}/web/index.html" || fail "stylesheet is not linked"
+  grep -Fq './app.js' "${ROOT_DIR}/web/index.html" || fail "app script is not linked"
+  grep -Fq 'data-view="deploy"' "${ROOT_DIR}/web/index.html" || fail "deployment view is missing"
+  if command -v node >/dev/null 2>&1; then
+    node --check "${ROOT_DIR}/web/app.js"
+  fi
+}
+
 test_kl_error_propagation() {
   local fake
   fake="${TMP_ROOT}/fake-deploy.sh"
@@ -380,6 +393,7 @@ test_uninstall_failure_triggers_restore() {
 run_test 'shell syntax' test_shell_syntax
 run_test 'version command' test_version
 run_test 'local installer manifest' test_local_installer_manifest
+run_test 'web ui assets' test_web_ui_assets
 run_test 'kl deploy error propagation' test_kl_error_propagation
 run_test 'kl uninstall error propagation' test_uninstall_error_propagation
 run_test 'secret redaction' test_secret_redaction
