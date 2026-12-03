@@ -262,11 +262,21 @@ install_dependencies() {
 
 install_files() {
   install -d -m 0755 "${WEB_INSTALL_DIR}" "${STATE_DIR}" "${LOG_DIR}"
-  install -m 0755 "${SOURCE_DIR}/web/server.py" "${WEB_INSTALL_DIR}/server.py"
-  install -m 0644 "${SOURCE_DIR}/web/index.html" "${WEB_INSTALL_DIR}/index.html"
-  install -m 0644 "${SOURCE_DIR}/web/styles.css" "${WEB_INSTALL_DIR}/styles.css"
-  install -m 0644 "${SOURCE_DIR}/web/app.js" "${WEB_INSTALL_DIR}/app.js"
-  install -m 0644 "${SOURCE_DIR}/VERSION" "${INSTALL_ROOT}/VERSION"
+  install_if_different "${SOURCE_DIR}/web/server.py" "${WEB_INSTALL_DIR}/server.py" 0755
+  install_if_different "${SOURCE_DIR}/web/index.html" "${WEB_INSTALL_DIR}/index.html" 0644
+  install_if_different "${SOURCE_DIR}/web/styles.css" "${WEB_INSTALL_DIR}/styles.css" 0644
+  install_if_different "${SOURCE_DIR}/web/app.js" "${WEB_INSTALL_DIR}/app.js" 0644
+  install_if_different "${SOURCE_DIR}/VERSION" "${INSTALL_ROOT}/VERSION" 0644
+}
+
+install_if_different() {
+  local source="$1"
+  local destination="$2"
+  local mode="$3"
+  if [[ -f "${destination}" ]] && cmp -s "${source}" "${destination}"; then
+    return 0
+  fi
+  install -m "${mode}" "${source}" "${destination}"
 }
 
 write_service() {

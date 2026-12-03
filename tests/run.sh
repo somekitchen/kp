@@ -87,6 +87,23 @@ SCRIPT
   [[ -x "${base}/lib/kp/scripts/install-web-panel.sh" ]]
   [[ -x "${base}/lib/kp/scripts/uninstall-web-panel.sh" ]]
   assert_eq "kp $(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")" "$("${base}/bin/kl" version)"
+
+  printf '%s\n' 'installed-layout-password' >"${base}/panel-password"
+  KP_ALLOW_NONROOT=1 \
+    KP_WEB_SKIP_DEPS=1 \
+    KP_INSTALL_DIR="${base}/lib/kp" \
+    KP_WEB_INSTALL_DIR="${base}/lib/kp/web" \
+    KP_WEB_CONFIG_DIR="${base}/etc/kp-web" \
+    KP_WEB_STATE_DIR="${base}/var/lib/kp-web" \
+    KP_WEB_LOG_DIR="${base}/var/log/kp-web" \
+    KP_WEB_SERVICE_FILE="${base}/systemd/kp-web.service" \
+    bash "${base}/lib/kp/scripts/install-web-panel.sh" \
+      --non-interactive \
+      --listen 127.0.0.1:18789 \
+      --username admin \
+      --password-file "${base}/panel-password" >/dev/null
+  [[ -x "${base}/lib/kp/web/server.py" ]]
+  [[ -f "${base}/etc/kp-web/auth.json" ]]
 }
 
 test_web_ui_assets() {
