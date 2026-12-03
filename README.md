@@ -89,7 +89,7 @@ kl version
 
 `status` 和 `nodes` 默认隐藏 UUID、密码、VLESS Encryption 参数和完整节点 URI。需要在终端显示这些凭据时，显式添加 `--show-secrets` 或设置 `SHOW_SECRETS=1`。
 
-`export --format list` 输出制表符分隔的完整节点清单，包含协议、名称、域名、公网端口、凭据类型、凭据、协议参数和完整 URI。该文件包含敏感凭据，导出权限固定为 `0600`。
+`export --format list` 和 `export --format uri` 直接输出节点 URI，每行一个 `vless://` 或 `anytls://` 地址，不包含表头或额外字段。该文件包含敏感凭据，导出权限固定为 `0600`。
 
 `kl bbr` 只查看 BBR 状态；`sudo kl bbr enable`（或 `sudo kl b enable`）会加载 BBR、将默认队列切换为 `fq`、启用 `bbr` 拥塞控制，并写入 `/etc/sysctl.d/99-proxy-stack-bbr.conf` 持久化。
 

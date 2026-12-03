@@ -2975,57 +2975,8 @@ export_json_content() {
   }' "${STATE_FILE}"
 }
 
-list_field() {
-  printf '%s' "$1" | tr '\t\r\n' '   '
-}
-
 export_list_content() {
-  local node domain node_name credential parameters uri
-
-  printf '# kp node list\n'
-  printf '# generated_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  printf 'protocol\tname\taddress\tport\tcredential_type\tcredential\tparameters\turi\n'
-
-  if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
-    node="$(jq -c '.xhttp' "${STATE_FILE}")"
-    domain="$(jq -r '.domain' <<<"${node}")"
-    node_name="$(jq -r '.node_name' <<<"${node}")"
-    credential="$(jq -r '.uuid' <<<"${node}")"
-    parameters="path=$(jq -r '.path' <<<"${node}")"
-    parameters+=";mode=packet-up;alpn=h2"
-    parameters+=";encryption=$(jq -r '.encryption // "none"' <<<"${node}")"
-    parameters+=";vless_auth=$(jq -r '.vless_auth // "none"' <<<"${node}")"
-    uri="$(cat "${CLIENT_DIR}/xhttp-${domain}.uri" 2>/dev/null || true)"
-    printf 'xhttp\t%s\t%s\t443\tuuid\t%s\t%s\t%s\n' \
-      "$(list_field "${node_name}")" "$(list_field "${domain}")" \
-      "$(list_field "${credential}")" "$(list_field "${parameters}")" "$(list_field "${uri}")"
-  fi
-
-  if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
-    node="$(jq -c '.reality' "${STATE_FILE}")"
-    domain="$(jq -r '.domain' <<<"${node}")"
-    node_name="$(jq -r '.node_name' <<<"${node}")"
-    credential="$(jq -r '.uuid' <<<"${node}")"
-    parameters="flow=$(jq -r '.flow' <<<"${node}")"
-    parameters+=";public_key=$(jq -r '.public_key' <<<"${node}")"
-    parameters+=";short_id=$(jq -r '.short_id' <<<"${node}")"
-    uri="$(cat "${CLIENT_DIR}/reality-${domain}.uri" 2>/dev/null || true)"
-    printf 'reality\t%s\t%s\t443\tuuid\t%s\t%s\t%s\n' \
-      "$(list_field "${node_name}")" "$(list_field "${domain}")" \
-      "$(list_field "${credential}")" "$(list_field "${parameters}")" "$(list_field "${uri}")"
-  fi
-
-  if jq -e '.anytls != null' "${STATE_FILE}" >/dev/null; then
-    node="$(jq -c '.anytls' "${STATE_FILE}")"
-    domain="$(jq -r '.domain' <<<"${node}")"
-    node_name="$(jq -r '.node_name' <<<"${node}")"
-    credential="$(jq -r '.password' <<<"${node}")"
-    parameters="sni=${domain};security=tls;alpn=h2,http/1.1;client_fingerprint=chrome"
-    uri="$(cat "${CLIENT_DIR}/anytls-${domain}.uri" 2>/dev/null || true)"
-    printf 'anytls\t%s\t%s\t443\tpassword\t%s\t%s\t%s\n' \
-      "$(list_field "${node_name}")" "$(list_field "${domain}")" \
-      "$(list_field "${credential}")" "$(list_field "${parameters}")" "$(list_field "${uri}")"
-  fi
+  export_uri_content
 }
 
 export_client_config() {

@@ -13,7 +13,7 @@ All notable changes to this project are documented in this file.
 - Certbot renewal configuration validation.
 - Automated tests, ShellCheck configuration, and GitHub Actions CI.
 - Version command, release workflow, source archive checksum verification, and MIT license.
-- Complete tab-separated node-list export via `kl export --format list`.
+- URI-only node-list export via `kl export --format list`, one `vless://` or `anytls://` per line.
 
 ### Fixed
 

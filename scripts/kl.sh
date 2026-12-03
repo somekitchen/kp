@@ -192,7 +192,7 @@ menu_export() {
   2. Surge   -> ${EXPORT_DIR}/surge.conf
   3. URI     -> ${EXPORT_DIR}/nodes.uri
   4. JSON    -> ${EXPORT_DIR}/nodes.json
-  5. List    -> ${EXPORT_DIR}/nodes.list
+  5. List    -> ${EXPORT_DIR}/nodes.list（仅 URI，每行一个）
   6. 全部导出
   0. 返回主菜单
 MENU

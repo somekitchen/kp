@@ -225,54 +225,21 @@ test_config_builders() {
 test_list_export() {
   (
     local base="${TMP_ROOT}/list-export"
-    local state="${base}/state.json"
     local clients="${base}/clients"
     local output
     mkdir -p "${clients}"
-    jq -n '{
-      xhttp: {
-        domain: "x.example.com",
-        node_name: "XHTTP-EXAMPLE",
-        uuid: "11111111-1111-4111-8111-111111111111",
-        path: "/secret/",
-        encryption: "mlkem768x25519plus.client",
-        vless_auth: "mlkem"
-      },
-      reality: {
-        domain: "r.example.com",
-        node_name: "REALITY-EXAMPLE",
-        uuid: "22222222-2222-4222-8222-222222222222",
-        flow: "xtls-rprx-vision",
-        public_key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-        short_id: "abcd"
-      },
-      anytls: {
-        domain: "a.example.com",
-        node_name: "ANYTLS-EXAMPLE",
-        password: "abcdefghijklmnopqrstuvwx"
-      }
-    }' >"${state}"
     printf 'vless://xhttp-uri\n' >"${clients}/xhttp-x.example.com.uri"
     printf 'vless://reality-uri\n' >"${clients}/reality-r.example.com.uri"
     printf 'anytls://anytls-uri\n' >"${clients}/anytls-a.example.com.uri"
 
     # shellcheck disable=SC1091
     source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
-    STATE_FILE="${state}"
     CLIENT_DIR="${clients}"
     output="$(export_list_content)"
 
-    grep -Fq $'protocol\tname\taddress\tport\tcredential_type\tcredential\tparameters\turi' <<<"${output}" \
-      || fail "list header is missing"
-    grep -Fq $'xhttp\tXHTTP-EXAMPLE\tx.example.com\t443\tuuid\t11111111-1111-4111-8111-111111111111\t' <<<"${output}" \
-      || fail "XHTTP row is missing"
-    grep -Fq $'reality\tREALITY-EXAMPLE\tr.example.com\t443\tuuid\t22222222-2222-4222-8222-222222222222\t' <<<"${output}" \
-      || fail "REALITY row is missing"
-    grep -Fq $'anytls\tANYTLS-EXAMPLE\ta.example.com\t443\tpassword\tabcdefghijklmnopqrstuvwx\t' <<<"${output}" \
-      || fail "AnyTLS row is missing"
-    grep -Fq 'vless://xhttp-uri' <<<"${output}" || fail "XHTTP URI is missing"
-    grep -Fq 'vless://reality-uri' <<<"${output}" || fail "REALITY URI is missing"
-    grep -Fq 'anytls://anytls-uri' <<<"${output}" || fail "AnyTLS URI is missing"
+    assert_eq \
+      $'vless://xhttp-uri\nvless://reality-uri\nanytls://anytls-uri' \
+      "${output}"
   )
 }
 
