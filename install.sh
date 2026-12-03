@@ -92,6 +92,6 @@ mv -f "${tmp_wrapper}" "${BIN_PATH}"
 
 info "安装完成：${BIN_PATH}"
 info "安装目录：${INSTALL_DIR}"
-info "安装全部协议：sudo kl install"
+info "安装全部协议：sudo kl install all"
 info "卸载全部协议：sudo kl uninstall"
 info "查看帮助：kl help"

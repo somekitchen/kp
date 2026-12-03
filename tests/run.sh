@@ -132,6 +132,51 @@ SCRIPT
   assert_eq 9 "${rc}"
 }
 
+test_install_requires_target() {
+  local output rc
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/kl.sh" install 2>&1)"
+  rc=$?
+  set -e
+  assert_eq 1 "${rc}"
+  grep -Fq 'kl install 必须指定目标' <<<"${output}" || fail "missing required-target error"
+}
+
+test_install_target_routing() {
+  local fake_deploy="${TMP_ROOT}/route-deploy.sh"
+  local args_file="${TMP_ROOT}/route-deploy-args"
+  cat >"${fake_deploy}" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${KL_ARGS_FILE}"
+SCRIPT
+  chmod 0755 "${fake_deploy}"
+
+  KL_ARGS_FILE="${args_file}" KL_DEPLOY_SCRIPT="${fake_deploy}" \
+    bash "${ROOT_DIR}/scripts/kl.sh" install xhttp --repair-existing
+  assert_eq $'install\n--mode\nxhttp\n--no-install-cli\n--repair-existing' "$(cat "${args_file}")"
+
+  local fake_web="${TMP_ROOT}/route-web.sh"
+  local web_args_file="${TMP_ROOT}/route-web-args"
+  cat >"${fake_web}" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${KL_ARGS_FILE}"
+SCRIPT
+  chmod 0755 "${fake_web}"
+  KL_ARGS_FILE="${web_args_file}" KL_WEB_INSTALL_SCRIPT="${fake_web}" \
+    bash "${ROOT_DIR}/scripts/kl.sh" install web --listen 0.0.0.0:8787
+  assert_eq $'--listen\n0.0.0.0:8787' "$(cat "${web_args_file}")"
+}
+
+test_install_rejects_legacy_mode() {
+  local output rc
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/kl.sh" install --mode xhttp 2>&1)"
+  rc=$?
+  set -e
+  assert_eq 1 "${rc}"
+  grep -Fq '要求位置参数' <<<"${output}" || fail "legacy --mode was not rejected"
+}
+
 test_secret_redaction() {
   (
     # shellcheck disable=SC1091
@@ -396,6 +441,9 @@ run_test 'local installer manifest' test_local_installer_manifest
 run_test 'web ui assets' test_web_ui_assets
 run_test 'kl deploy error propagation' test_kl_error_propagation
 run_test 'kl uninstall error propagation' test_uninstall_error_propagation
+run_test 'kl install requires target' test_install_requires_target
+run_test 'kl install target routing' test_install_target_routing
+run_test 'kl install rejects legacy mode' test_install_rejects_legacy_mode
 run_test 'secret redaction' test_secret_redaction
 run_test 'process lock' test_process_lock
 run_test 'certificate renewal detection' test_certificate_renewal_detection

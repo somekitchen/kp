@@ -5,6 +5,7 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_SCRIPT="${KL_DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}"
 UNINSTALL_SCRIPT="${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-nginx-xhttp-reality.sh}"
+WEB_INSTALL_SCRIPT="${KL_WEB_INSTALL_SCRIPT:-${SCRIPT_DIR}/install-web-panel.sh}"
 STATE_FILE="${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}"
 EXPORT_DIR="${KL_EXPORT_DIR:-/root/kp-exports}"
 VERSION_FILE="${KP_VERSION_FILE:-}"
@@ -23,7 +24,7 @@ kl - kp 代理栈管理
   sudo kl menu
 
 命令：
-  sudo kl install [--mode MODE] [--repair-existing]
+  sudo kl install TARGET [OPTIONS]
   sudo kl uninstall [--mode MODE] [--yes]
   sudo kl status
   sudo kl nodes
@@ -34,9 +35,9 @@ kl - kp 代理栈管理
   kl version
 
 参数：
-  MODE: all / xhttp / reality / anytls
+  TARGET: web / all / xhttp / reality / anytls
   FORMAT: clash / surge / uri / json / list
-  默认 --mode all；bbr 状态可直接查看，开启需要 sudo
+  kl install 必须指定 TARGET；bbr 状态可直接查看，开启需要 sudo
 
 别名：
   i=install  u=uninstall  s=status
@@ -44,7 +45,9 @@ kl - kp 代理栈管理
   m=menu
 
 示例：
-  sudo kl install --mode xhttp --repair-existing
+  sudo kl install xhttp --repair-existing
+  sudo kl install all
+  sudo kl install web
   sudo kl export --format clash --output ./clash.yaml
 USAGE
 }
@@ -322,6 +325,7 @@ kl_main() {
     exit $?
   fi
 
+  # Uninstall retains its legacy --mode option for compatibility.
   has_mode=0
   for arg in "$@"; do
     if [[ "${arg}" == "--mode" || "${arg}" == --mode=* ]]; then
@@ -342,11 +346,47 @@ kl_main() {
     ;;
   install|i)
     shift
-    [[ -x "${DEPLOY_SCRIPT}" || -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
-    if ((has_mode == 0)); then
-      exec bash "${DEPLOY_SCRIPT}" install --mode all --no-install-cli "$@"
+    target="${1:-}"
+    if [[ -z "${target}" ]]; then
+      echo "错误：kl install 必须指定目标：web、all、xhttp、reality 或 anytls。" >&2
+      echo "示例：sudo kl install all" >&2
+      exit 1
     fi
-    exec bash "${DEPLOY_SCRIPT}" install --no-install-cli "$@"
+    if [[ "${target}" == "--mode" || "${target}" == --mode=* ]]; then
+      echo "错误：kl install 现在要求位置参数，请使用：kl install all|xhttp|reality|anytls|web" >&2
+      exit 1
+    fi
+    shift
+    for arg in "$@"; do
+      if [[ "${arg}" == "--mode" || "${arg}" == --mode=* ]]; then
+        echo "错误：请直接使用 kl install ${target}，不要再传入 --mode。" >&2
+        exit 1
+      fi
+    done
+    case "${target}" in
+      -h|--help|help)
+        usage
+        return 0
+        ;;
+      all|xhttp|reality|anytls)
+        [[ -x "${DEPLOY_SCRIPT}" || -f "${DEPLOY_SCRIPT}" ]] \
+          || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
+        exec bash "${DEPLOY_SCRIPT}" install --mode "${target}" --no-install-cli "$@"
+        ;;
+      web)
+        if [[ -x "${WEB_INSTALL_SCRIPT}" || -f "${WEB_INSTALL_SCRIPT}" ]]; then
+          exec bash "${WEB_INSTALL_SCRIPT}" "$@"
+        fi
+        echo "错误：Web 管理面板后端尚未安装或尚未实现。" >&2
+        echo "当前代码只包含静态 UI 原型，尚未提供 kl install web。" >&2
+        exit 2
+        ;;
+      *)
+        echo "错误：未知安装目标：${target}" >&2
+        echo "可选目标：web、all、xhttp、reality、anytls。" >&2
+        exit 1
+        ;;
+    esac
     ;;
   uninstall|u)
     shift

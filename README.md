@@ -41,11 +41,11 @@ sudo KP_ARCHIVE_URL=https://github.com/somekitchen/kp/releases/download/v0.2.0/k
 安装后使用 `kl`：
 
 ```bash
-sudo kl install
+sudo kl install all
 sudo kl uninstall
 ```
 
-`kl install` 默认安装全部协议，`kl uninstall` 默认卸载全部协议。
+`kl install` 必须指定安装目标：`web`、`all`、`xhttp`、`reality` 或 `anytls`。安装全部协议使用 `sudo kl install all`；`kl uninstall` 默认卸载全部协议。
 
 也可以从源码目录安装：
 
@@ -58,7 +58,7 @@ sudo bash install.sh
 非交互部署全部协议：
 
 ```bash
-sudo kl install \
+sudo kl install all \
   --xhttp-domain xhttp.example.com \
   --reality-domain reality.example.com \
   --anytls-domain anytls.example.com \
@@ -96,10 +96,10 @@ kl version
 ## 安装模式
 
 ```bash
-sudo kl install --mode xhttp --xhttp-domain xhttp.example.com
-sudo kl install --mode reality --reality-domain reality.example.com
-sudo kl install --mode anytls --anytls-domain anytls.example.com
-sudo kl install --mode all
+sudo kl install xhttp --xhttp-domain xhttp.example.com
+sudo kl install reality --reality-domain reality.example.com
+sudo kl install anytls --anytls-domain anytls.example.com
+sudo kl install all
 ```
 
 默认只处理本次 `--mode` 对应协议。已有 XHTTP 密钥默认复用，只有显式传入 `--rotate-xhttp-key` 才会轮换。
@@ -107,7 +107,7 @@ sudo kl install --mode all
 需要同时重检并修复其它已安装协议时：
 
 ```bash
-sudo kl install --mode xhttp --repair-existing
+sudo kl install xhttp --repair-existing
 ```
 
 ## 卸载
@@ -154,7 +154,7 @@ sudo kl uninstall --mode xhttp --yes
 ```bash
 sudo STATIC_SITE_SOURCE_ROOT=/srv/proxy-sites \
   FORCE_SITE_REWRITE=1 \
-  kl install --mode all --repair-existing
+  kl install all --repair-existing
 ```
 
 也可以用 `STATIC_SITE_SEED` 固定默认生成站的选择结果，便于重复部署。未设置时每次重新生成会随机选择主题和布局。
