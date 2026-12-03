@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Added an independent `xhttp-reality` deployment mode using Xray VLESS XHTTP + REALITY with a local Nginx HTTPS static-site fallback.
+- Added XHTTP + REALITY client YAML/URI export, status, doctor, uninstall, and automated config/client tests.
+
+### Changed
+
+- `all` now includes XHTTP, REALITY, XHTTP + REALITY, and AnyTLS domains.
+- Removed the `web` install/uninstall targets from `kl`; Web assets remain in the repository for now.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

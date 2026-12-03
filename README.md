@@ -5,7 +5,8 @@
 Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI 在同一台服务器上复用公网 443：
 
 - XHTTP：Nginx TLS + XHTTP packet-up
-- REALITY：Xray VLESS TCP + REALITY
+- REALITY：Xray VLESS TCP + REALITY + Vision
+- XHTTP + REALITY：Xray VLESS XHTTP + REALITY，支持本地 Nginx 静态站回落
 - AnyTLS：sing-box
 - Let's Encrypt HTTP-01 证书与自动续期
 - Clash / Surge / URI / JSON 客户端配置导出
@@ -20,7 +21,7 @@ Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI �
 - Bash、util-linux、curl、jq、OpenSSL、Certbot
 - 公网 80/TCP、443/TCP
 - 全新服务器或未占用 80/443 的服务器
-- 三个域名已解析到服务器，并允许 Let's Encrypt HTTP-01 验证
+- 各节点域名已解析到服务器，并允许 Let's Encrypt HTTP-01 验证
 
 ## 一键安装
 
@@ -45,7 +46,7 @@ sudo kl install all
 sudo kl uninstall all
 ```
 
-`kl install` 和 `kl uninstall` 都必须指定目标：`web`、`all`、`xhttp`、`reality` 或 `anytls`。安装全部协议使用 `sudo kl install all`，卸载全部协议使用 `sudo kl uninstall all`。
+`kl install` 和 `kl uninstall` 都必须指定目标：`all`、`xhttp`、`reality`、`xhttp-reality` 或 `anytls`。安装全部节点使用 `sudo kl install all`，卸载全部节点使用 `sudo kl uninstall all`。
 
 也可以从源码目录安装：
 
@@ -61,6 +62,7 @@ sudo bash install.sh
 sudo kl install all \
   --xhttp-domain xhttp.example.com \
   --reality-domain reality.example.com \
+  --xhttp-reality-domain xhttp-reality.example.com \
   --anytls-domain anytls.example.com \
   --email you@example.com
 ```
@@ -98,6 +100,7 @@ kl version
 ```bash
 sudo kl install xhttp --xhttp-domain xhttp.example.com
 sudo kl install reality --reality-domain reality.example.com
+sudo kl install xhttp-reality --xhttp-reality-domain xhttp-reality.example.com
 sudo kl install anytls --anytls-domain anytls.example.com
 sudo kl install all
 ```
@@ -110,12 +113,31 @@ sudo kl install all
 sudo kl install xhttp --repair-existing
 ```
 
+## XHTTP + REALITY
+
+XHTTP + REALITY 是独立节点类型，使用自有域名和本地 Nginx 静态站回落：
+
+- Xray 入站：VLESS XHTTP + REALITY，packet-up
+- 默认内部端口：`127.0.0.1:8448`
+- REALITY 回落目标：`127.0.0.1:8446`
+- 回落站点：`/var/www/<域名>`
+- 客户端文件：`/root/proxy-stack-clients/xhttp-reality-<域名>.{yaml,uri}`
+
+```bash
+sudo kl install xhttp-reality \
+  --xhttp-reality-domain xhttp-reality.example.com \
+  --email you@example.com
+```
+
+该模式使用 REALITY 代替普通 XHTTP 的公共 TLS 终止，因此适合直连服务器，不应放在 CDN 后面。该模式不使用 XTLS Vision；Vision 仅用于现有 REALITY 节点。
+
 ## 卸载
 
 ```bash
 sudo kl uninstall all
 sudo kl uninstall all --yes
 sudo kl uninstall xhttp --yes
+sudo kl uninstall xhttp-reality --yes
 ```
 
 部分卸载会先备份当前状态，再删除选中节点并重建剩余节点。如果重建失败，会自动恢复卸载前的 Nginx、Xray、sing-box、状态文件、客户端配置和静态站；证书、静态站与核心二进制的 `--purge-*` 删除只在卸载成功后执行。
@@ -181,43 +203,3 @@ bash tests/run.sh
 CI 会在每次 push 和 pull request 时执行 Bash 语法检查、ShellCheck 和自动化测试。发布时使用与 `VERSION` 一致的 `vX.Y.Z` 标签，GitHub Release 工作流会生成源码归档与 SHA-256 文件。
 
 项目采用 MIT License。
-
-## Web 管理面板
-
-`web/` 目录包含 Web 管理面板，覆盖总览、部署向导、节点管理、配置导出、运行日志和系统设置。安装面板：
-
-```bash
-sudo kl install web
-```
-
-交互安装会要求输入管理员账号和密码。两者留空时会生成安全随机凭据，并且只显示一次。
-
-访问方式：
-
-```text
-1. 仅本机访问（推荐，使用 SSH 隧道）
-2. 公网 HTTP 访问（必须二次确认）
-```
-
-本机模式的默认地址为：
-
-```bash
-ssh -L 8787:127.0.0.1:8787 用户@服务器
-```
-
-然后打开：
-
-```text
-http://127.0.0.1:8787
-```
-
-卸载面板：
-
-```bash
-sudo kl uninstall web
-sudo kl uninstall web --purge
-```
-
-`--purge` 会同时删除管理员凭据、面板配置、任务记录和日志，不影响代理节点。MVP 版本的面板服务以 root 运行并只提供固定操作白名单，不提供任意命令执行接口。
-
-当前 MVP 仅支持本机 HTTP 和公网 HTTP 两种访问模式。公网模式需要单独开放面板端口，并建议通过云安全组限制来源 IP；面板域名 HTTPS 与 root helper 拆分将在后续版本实现。

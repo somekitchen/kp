@@ -11,6 +11,7 @@ umask 077
 #   sudo bash uninstall-nginx-xhttp-reality.sh
 #   sudo bash uninstall-nginx-xhttp-reality.sh --mode xhttp --yes
 #   sudo bash uninstall-nginx-xhttp-reality.sh --mode reality --yes
+#   sudo bash uninstall-nginx-xhttp-reality.sh --mode xhttp-reality --yes
 #   sudo bash uninstall-nginx-xhttp-reality.sh --mode anytls --yes
 #   sudo bash uninstall-nginx-xhttp-reality.sh --mode all --yes
 #
@@ -60,6 +61,7 @@ UNINSTALL_TX_ACTIVE=0
 UNINSTALL_COMMITTED=0
 XHTTP_DOMAIN=""
 REALITY_DOMAIN=""
+XHTTP_REALITY_DOMAIN=""
 ANYTLS_DOMAIN=""
 
 info() { printf '==> %s\n' "$*"; }
@@ -74,7 +76,7 @@ fi
 
 usage() {
   cat <<'USAGE'
-卸载 XHTTP / REALITY / AnyTLS 混合部署节点。
+卸载 XHTTP / REALITY / XHTTP + REALITY / AnyTLS 混合部署节点。
 
 交互模式：
   sudo bash uninstall-nginx-xhttp-reality.sh
@@ -82,11 +84,12 @@ usage() {
 指定模式：
   sudo bash uninstall-nginx-xhttp-reality.sh --mode xhttp --yes
   sudo bash uninstall-nginx-xhttp-reality.sh --mode reality --yes
+  sudo bash uninstall-nginx-xhttp-reality.sh --mode xhttp-reality --yes
   sudo bash uninstall-nginx-xhttp-reality.sh --mode anytls --yes
   sudo bash uninstall-nginx-xhttp-reality.sh --mode all --yes
 
 参数：
-  --mode xhttp|reality|anytls|all
+  --mode xhttp|reality|xhttp-reality|anytls|all
   -y, --yes
   --purge-cert
   --purge-site
@@ -165,12 +168,16 @@ require_tools() {
 }
 
 preflight_uninstall() {
-  local needs_rebuild=0
-  case "${MODE}" in
-    xhttp) if state_has reality || state_has anytls; then needs_rebuild=1; fi ;;
-    reality) if state_has xhttp || state_has anytls; then needs_rebuild=1; fi ;;
-    anytls) if state_has xhttp || state_has reality; then needs_rebuild=1; fi ;;
-  esac
+  local needs_rebuild=0 candidate
+  if [[ "${MODE}" != "all" ]]; then
+    for candidate in xhttp reality xhttp-reality anytls; do
+      [[ "${candidate}" == "${MODE}" ]] && continue
+      if state_has "${candidate}"; then
+        needs_rebuild=1
+        break
+      fi
+    done
+  fi
   if ((needs_rebuild == 1)); then
     [[ -f "${DEPLOY_SCRIPT}" ]] \
       || die "找不到部署脚本 ${DEPLOY_SCRIPT}，为避免删除后无法重建剩余节点，卸载已取消。"
@@ -199,37 +206,48 @@ choose_mode() {
   1. 卸载 XHTTP
   2. 卸载 REALITY
   3. 卸载 AnyTLS
-  4. 全部卸载
-  5. 退出
+  4. 卸载 XHTTP + REALITY
+  5. 全部卸载
+  6. 退出
 MENU
-  read -r -p "请输入选项 [1-5]: " choice
+  read -r -p "请输入选项 [1-6]: " choice
   case "${choice}" in
     1) MODE="xhttp" ;;
     2) MODE="reality" ;;
     3) MODE="anytls" ;;
-    4) MODE="all" ;;
-    5) exit 0 ;;
+    4) MODE="xhttp-reality" ;;
+    5) MODE="all" ;;
+    6) exit 0 ;;
     *) die "无效选项：${choice}" ;;
   esac
 }
 
 validate_mode() {
   case "${MODE}" in
-    xhttp|reality|anytls|all) ;;
-    *) die "--mode 只能是 xhttp、reality、anytls 或 all。" ;;
+    xhttp|reality|xhttp-reality|anytls|all) ;;
+    *) die "--mode 只能是 xhttp、reality、xhttp-reality、anytls 或 all。" ;;
+  esac
+}
+
+state_protocol_key() {
+  case "$1" in
+    xhttp-reality|xhttp_reality) printf 'xhttp_reality' ;;
+    *) printf '%s' "$1" ;;
   esac
 }
 
 state_has() {
-  local protocol="$1"
+  local protocol="$1" state_key
+  state_key="$(state_protocol_key "${protocol}")"
   [[ -f "${STATE_FILE}" ]] || return 1
-  [[ "$(jq -r --arg p "${protocol}" '.[$p] != null' "${STATE_FILE}" 2>/dev/null)" == "true" ]]
+  [[ "$(jq -r --arg p "${state_key}" '.[$p] != null' "${STATE_FILE}" 2>/dev/null)" == "true" ]]
 }
 
 state_domain() {
-  local protocol="$1"
+  local protocol="$1" state_key
+  state_key="$(state_protocol_key "${protocol}")"
   [[ -f "${STATE_FILE}" ]] || return 0
-  jq -r --arg p "${protocol}" '.[$p].domain // empty' "${STATE_FILE}" 2>/dev/null || true
+  jq -r --arg p "${state_key}" '.[$p].domain // empty' "${STATE_FILE}" 2>/dev/null || true
 }
 
 validate_domain() {
@@ -243,6 +261,9 @@ resolve_targets() {
   if [[ "${MODE}" == "all" || "${MODE}" == "reality" ]]; then
     REALITY_DOMAIN="$(state_domain reality)"
   fi
+  if [[ "${MODE}" == "all" || "${MODE}" == "xhttp-reality" ]]; then
+    XHTTP_REALITY_DOMAIN="$(state_domain xhttp-reality)"
+  fi
   if [[ "${MODE}" == "all" || "${MODE}" == "anytls" ]]; then
     ANYTLS_DOMAIN="$(state_domain anytls)"
   fi
@@ -252,6 +273,9 @@ resolve_targets() {
   fi
   if [[ -n "${REALITY_DOMAIN}" ]]; then
     validate_domain "${REALITY_DOMAIN}" || die "状态文件中的 REALITY 域名不合法。"
+  fi
+  if [[ -n "${XHTTP_REALITY_DOMAIN}" ]]; then
+    validate_domain "${XHTTP_REALITY_DOMAIN}" || die "状态文件中的 XHTTP + REALITY 域名不合法。"
   fi
   if [[ -n "${ANYTLS_DOMAIN}" ]]; then
     validate_domain "${ANYTLS_DOMAIN}" || die "状态文件中的 AnyTLS 域名不合法。"
@@ -265,6 +289,7 @@ confirm_removal() {
   printf '将卸载：%s\n' "${MODE}"
   [[ -n "${XHTTP_DOMAIN}" ]] && printf '  XHTTP:   %s\n' "${XHTTP_DOMAIN}"
   [[ -n "${REALITY_DOMAIN}" ]] && printf '  REALITY: %s\n' "${REALITY_DOMAIN}"
+  [[ -n "${XHTTP_REALITY_DOMAIN}" ]] && printf '  XHTTP+REALITY: %s\n' "${XHTTP_REALITY_DOMAIN}"
   [[ -n "${ANYTLS_DOMAIN}" ]] && printf '  AnyTLS:  %s\n' "${ANYTLS_DOMAIN}"
   [[ "${PURGE_CERT}" == "1" ]] && printf '  同时删除证书\n'
   [[ "${PURGE_SITE}" == "1" ]] && printf '  同时删除静态站目录\n'
@@ -309,7 +334,7 @@ create_backup() {
   shopt -u nullglob
 
   if [[ "${PURGE_SITE}" == "1" ]]; then
-    for domain in "${XHTTP_DOMAIN}" "${REALITY_DOMAIN}" "${ANYTLS_DOMAIN}"; do
+    for domain in "${XHTTP_DOMAIN}" "${REALITY_DOMAIN}" "${XHTTP_REALITY_DOMAIN}" "${ANYTLS_DOMAIN}"; do
       [[ -n "${domain}" ]] || continue
       site_root="${WEB_ROOT}/${domain}"
       [[ -d "${site_root}" ]] || continue
@@ -399,7 +424,7 @@ restore_uninstall_backup() {
 
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
-    if [[ -f "${STATE_FILE}" ]] && jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null 2>&1; then
+    if [[ -f "${STATE_FILE}" ]] && jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${STATE_FILE}" >/dev/null 2>&1; then
       systemctl enable "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
       systemctl restart "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 \
         || warn "旧 Xray 服务恢复失败。"
@@ -472,9 +497,10 @@ update_state_after_removal() {
   tmp="$(mktemp "${STATE_DIR}/.state.remove.XXXXXX")"
   jq \
     --arg mode "${MODE}" \
-    'if $mode == "all" then .xhttp = null | .reality = null | .anytls = null
+    'if $mode == "all" then .xhttp = null | .reality = null | .xhttp_reality = null | .anytls = null
      elif $mode == "xhttp" then .xhttp = null
      elif $mode == "reality" then .reality = null
+     elif $mode == "xhttp-reality" then .xhttp_reality = null
      elif $mode == "anytls" then .anytls = null
      else . end' \
     "${STATE_FILE}" >"${tmp}"
@@ -483,31 +509,36 @@ update_state_after_removal() {
 }
 
 remaining_mode() {
-  local has_x=0 has_r=0 has_a=0
+  local has_x=0 has_r=0 has_xr=0 has_a=0
   state_has xhttp && has_x=1
   state_has reality && has_r=1
+  state_has xhttp-reality && has_xr=1
   state_has anytls && has_a=1
   if ((has_x == 1)); then
     printf 'xhttp'
   elif ((has_r == 1)); then
     printf 'reality'
+  elif ((has_xr == 1)); then
+    printf 'xhttp-reality'
   elif ((has_a == 1)); then
     printf 'anytls'
   fi
 }
 
 invoke_remaining_deployment() {
-  local mode remaining_x remaining_r remaining_a
+  local mode remaining_x remaining_r remaining_xr remaining_a
   mode="$(remaining_mode)"
   [[ -n "${mode}" ]] || return 1
   [[ -f "${DEPLOY_SCRIPT}" ]] || die "找不到部署脚本 ${DEPLOY_SCRIPT}，无法重建剩余节点。"
 
   remaining_x="$(state_domain xhttp)"
   remaining_r="$(state_domain reality)"
+  remaining_xr="$(state_domain xhttp-reality)"
   remaining_a="$(state_domain anytls)"
   local -a args=(install --mode "${mode}" --no-install-cli)
   [[ -n "${remaining_x}" ]] && args+=(--xhttp-domain "${remaining_x}")
   [[ -n "${remaining_r}" ]] && args+=(--reality-domain "${remaining_r}")
+  [[ -n "${remaining_xr}" ]] && args+=(--xhttp-reality-domain "${remaining_xr}")
   [[ -n "${remaining_a}" ]] && args+=(--anytls-domain "${remaining_a}")
 
   info "重建剩余节点配置：${mode}"
@@ -620,6 +651,8 @@ main() {
     needed=1
   elif [[ "${MODE}" == "reality" ]] && state_has reality; then
     needed=1
+  elif [[ "${MODE}" == "xhttp-reality" ]] && state_has xhttp-reality; then
+    needed=1
   elif [[ "${MODE}" == "anytls" ]] && state_has anytls; then
     needed=1
   fi
@@ -641,6 +674,10 @@ main() {
   if [[ "${MODE}" == "reality" || "${MODE}" == "all" ]]; then
     remove_site_config reality "${REALITY_DOMAIN}"
     remove_clients reality "${REALITY_DOMAIN}"
+  fi
+  if [[ "${MODE}" == "xhttp-reality" || "${MODE}" == "all" ]]; then
+    remove_site_config xhttp-reality "${XHTTP_REALITY_DOMAIN}"
+    remove_clients xhttp-reality "${XHTTP_REALITY_DOMAIN}"
   fi
   if [[ "${MODE}" == "anytls" || "${MODE}" == "all" ]]; then
     remove_site_config anytls "${ANYTLS_DOMAIN}"
@@ -673,6 +710,10 @@ main() {
   if [[ "${MODE}" == "reality" || "${MODE}" == "all" ]]; then
     purge_certificate "${REALITY_DOMAIN}"
     purge_static_site "${REALITY_DOMAIN}" || warn "REALITY 静态站清理失败：${REALITY_DOMAIN}"
+  fi
+  if [[ "${MODE}" == "xhttp-reality" || "${MODE}" == "all" ]]; then
+    purge_certificate "${XHTTP_REALITY_DOMAIN}"
+    purge_static_site "${XHTTP_REALITY_DOMAIN}" || warn "XHTTP + REALITY 静态站清理失败：${XHTTP_REALITY_DOMAIN}"
   fi
   if [[ "${MODE}" == "anytls" || "${MODE}" == "all" ]]; then
     purge_certificate "${ANYTLS_DOMAIN}"

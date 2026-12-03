@@ -5,8 +5,6 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_SCRIPT="${KL_DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}"
 UNINSTALL_SCRIPT="${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-nginx-xhttp-reality.sh}"
-WEB_INSTALL_SCRIPT="${KL_WEB_INSTALL_SCRIPT:-${SCRIPT_DIR}/install-web-panel.sh}"
-WEB_UNINSTALL_SCRIPT="${KL_WEB_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-web-panel.sh}"
 STATE_FILE="${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}"
 EXPORT_DIR="${KL_EXPORT_DIR:-/root/kp-exports}"
 VERSION_FILE="${KP_VERSION_FILE:-}"
@@ -36,7 +34,7 @@ kl - kp 代理栈管理
   kl version
 
 参数：
-  TARGET: web / all / xhttp / reality / anytls
+  TARGET: all / xhttp / reality / xhttp-reality / anytls
   FORMAT: clash / surge / uri / json / list
   kl install/uninstall 必须指定 TARGET；bbr 状态可直接查看，开启需要 sudo
 
@@ -47,11 +45,10 @@ kl - kp 代理栈管理
 
 示例：
   sudo kl install xhttp --repair-existing
+  sudo kl install xhttp-reality --xhttp-reality-domain xr.example.com
   sudo kl install all
-  sudo kl install web
   sudo kl uninstall xhttp --yes
   sudo kl uninstall all --yes
-  sudo kl uninstall web
   sudo kl export --format clash --output ./clash.yaml
 USAGE
 }
@@ -99,10 +96,11 @@ menu_install() {
   2. 安装 / 修复 XHTTP
   3. 安装 / 修复 REALITY
   4. 安装 / 修复 AnyTLS
-  5. 自动修复所有已安装协议
+  5. 安装 / 修复 XHTTP + REALITY
+  6. 自动修复所有已安装协议
   0. 返回主菜单
 MENU
-    read -r -p "请选择 [0-5]: " choice || return 0
+    read -r -p "请选择 [0-6]: " choice || return 0
     case "${choice}" in
       1)
         if require_deploy_script; then
@@ -110,20 +108,21 @@ MENU
         fi
         menu_pause
         ;;
-      2|3|4)
+      2|3|4|5)
         case "${choice}" in
           2) installed_mode="xhttp" ;;
           3) installed_mode="reality" ;;
           4) installed_mode="anytls" ;;
+          5) installed_mode="xhttp-reality" ;;
         esac
         if require_deploy_script; then
           run_deploy_action install --mode "${installed_mode}" --repair-existing --no-install-cli || true
         fi
         menu_pause
         ;;
-      5)
+      6)
         if command -v jq >/dev/null 2>&1 && require_deploy_script; then
-          installed_mode="$(jq -r 'if .xhttp != null then "xhttp" elif .reality != null then "reality" elif .anytls != null then "anytls" else empty end' "${STATE_FILE}" 2>/dev/null || true)"
+          installed_mode="$(jq -r 'if .xhttp != null then "xhttp" elif .reality != null then "reality" elif .xhttp_reality != null then "xhttp-reality" elif .anytls != null then "anytls" else empty end' "${STATE_FILE}" 2>/dev/null || true)"
           if [[ -n "${installed_mode}" ]]; then
             run_deploy_action install --mode "${installed_mode}" --repair-existing --no-install-cli || true
           else
@@ -250,10 +249,11 @@ menu_uninstall() {
   1. 卸载 XHTTP
   2. 卸载 REALITY
   3. 卸载 AnyTLS
-  4. 卸载全部协议
+  4. 卸载 XHTTP + REALITY
+  5. 卸载全部协议
   0. 返回主菜单
 MENU
-    read -r -p "请选择 [0-4]: " choice || return 0
+    read -r -p "请选择 [0-5]: " choice || return 0
     if ! require_uninstall_script; then
       menu_pause
       continue
@@ -278,6 +278,12 @@ MENU
         menu_pause
         ;;
       4)
+        if menu_confirm_uninstall "XHTTP + REALITY"; then
+          run_uninstall_action --mode xhttp-reality --yes || true
+        fi
+        menu_pause
+        ;;
+      5)
         if menu_confirm_uninstall "全部协议"; then
           run_uninstall_action --mode all --yes || true
         fi
@@ -343,12 +349,12 @@ kl_main() {
     shift
     target="${1:-}"
     if [[ -z "${target}" ]]; then
-      echo "错误：kl install 必须指定目标：web、all、xhttp、reality 或 anytls。" >&2
+      echo "错误：kl install 必须指定目标：all、xhttp、reality、xhttp-reality 或 anytls。" >&2
       echo "示例：sudo kl install all" >&2
       exit 1
     fi
     if [[ "${target}" == "--mode" || "${target}" == --mode=* ]]; then
-      echo "错误：kl install 现在要求位置参数，请使用：kl install all|xhttp|reality|anytls|web" >&2
+      echo "错误：kl install 现在要求位置参数，请使用：kl install all|xhttp|reality|xhttp-reality|anytls" >&2
       exit 1
     fi
     shift
@@ -363,22 +369,14 @@ kl_main() {
         usage
         return 0
         ;;
-      all|xhttp|reality|anytls)
+      all|xhttp|reality|xhttp-reality|anytls)
         [[ -x "${DEPLOY_SCRIPT}" || -f "${DEPLOY_SCRIPT}" ]] \
           || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
         exec bash "${DEPLOY_SCRIPT}" install --mode "${target}" --no-install-cli "$@"
         ;;
-      web)
-        if [[ -x "${WEB_INSTALL_SCRIPT}" || -f "${WEB_INSTALL_SCRIPT}" ]]; then
-          exec bash "${WEB_INSTALL_SCRIPT}" "$@"
-        fi
-        echo "错误：Web 管理面板后端尚未安装或尚未实现。" >&2
-        echo "当前代码只包含静态 UI 原型，尚未提供 kl install web。" >&2
-        exit 2
-        ;;
       *)
         echo "错误：未知安装目标：${target}" >&2
-        echo "可选目标：web、all、xhttp、reality、anytls。" >&2
+        echo "可选目标：all、xhttp、reality、xhttp-reality、anytls。" >&2
         exit 1
         ;;
     esac
@@ -387,12 +385,12 @@ kl_main() {
     shift
     target="${1:-}"
     if [[ -z "${target}" ]]; then
-      echo "错误：kl uninstall 必须指定目标：web、all、xhttp、reality 或 anytls。" >&2
+      echo "错误：kl uninstall 必须指定目标：all、xhttp、reality、xhttp-reality 或 anytls。" >&2
       echo "示例：sudo kl uninstall all --yes" >&2
       exit 1
     fi
     if [[ "${target}" == "--mode" || "${target}" == --mode=* ]]; then
-      echo "错误：kl uninstall 现在要求位置参数，请使用：kl uninstall all|xhttp|reality|anytls|web" >&2
+      echo "错误：kl uninstall 现在要求位置参数，请使用：kl uninstall all|xhttp|reality|xhttp-reality|anytls" >&2
       exit 1
     fi
     shift
@@ -407,22 +405,14 @@ kl_main() {
         usage
         return 0
         ;;
-      all|xhttp|reality|anytls)
+      all|xhttp|reality|xhttp-reality|anytls)
         [[ -f "${UNINSTALL_SCRIPT}" ]] \
           || { echo "错误：找不到 ${UNINSTALL_SCRIPT}" >&2; exit 1; }
         exec bash "${UNINSTALL_SCRIPT}" --mode "${target}" "$@"
         ;;
-      web)
-        if [[ -x "${WEB_UNINSTALL_SCRIPT}" || -f "${WEB_UNINSTALL_SCRIPT}" ]]; then
-          exec bash "${WEB_UNINSTALL_SCRIPT}" "$@"
-        fi
-        echo "错误：Web 管理面板后端尚未安装或尚未实现。" >&2
-        echo "当前代码只包含静态 UI 原型，尚未提供 kl uninstall web。" >&2
-        exit 2
-        ;;
       *)
         echo "错误：未知卸载目标：${target}" >&2
-        echo "可选目标：web、all、xhttp、reality、anytls。" >&2
+        echo "可选目标：all、xhttp、reality、xhttp-reality、anytls。" >&2
         exit 1
         ;;
     esac
