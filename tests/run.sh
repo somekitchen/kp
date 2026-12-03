@@ -270,8 +270,11 @@ SCRIPT
 
   local xr_args_file="${TMP_ROOT}/route-xhttp-reality-args"
   KL_ARGS_FILE="${xr_args_file}" KL_DEPLOY_SCRIPT="${fake_deploy}" \
-    bash "${ROOT_DIR}/scripts/kl.sh" install xhttp-reality --xhttp-reality-domain xr.example.com
-  assert_eq $'install\n--mode\nxhttp-reality\n--no-install-cli\n--xhttp-reality-domain\nxr.example.com' "$(cat "${xr_args_file}")"
+    bash "${ROOT_DIR}/scripts/kl.sh" install xhttp-reality \
+      --xhttp-reality-domain xr.example.com \
+      --xhttp-reality-vless-encryption 1 \
+      --xhttp-reality-vless-auth mlkem
+  assert_eq $'install\n--mode\nxhttp-reality\n--no-install-cli\n--xhttp-reality-domain\nxr.example.com\n--xhttp-reality-vless-encryption\n1\n--xhttp-reality-vless-auth\nmlkem' "$(cat "${xr_args_file}")"
 
   local output rc
   set +e
@@ -434,6 +437,9 @@ test_config_builders() {
         private_key: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
         public_key: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
         short_id: "aabb",
+        encryption: "mlkem768x25519plus.test-client",
+        decryption: "mlkem768x25519plus.test-server",
+        vless_auth: "mlkem",
         site_variant: 4
       },
       anytls: {
@@ -473,7 +479,10 @@ test_xhttp_reality_client() {
         port: 8448,
         path: "/xr/",
         public_key: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
-        short_id: "aabb"
+        short_id: "aabb",
+        encryption: "mlkem768x25519plus.test-client",
+        decryption: "mlkem768x25519plus.test-server",
+        vless_auth: "mlkem"
       }
     }' >"${state}"
     # shellcheck disable=SC1091
@@ -484,11 +493,42 @@ test_xhttp_reality_client() {
     uri="$(cat "${clients}/xhttp-reality-xr.example.com.uri")"
     grep -Fq 'security=reality' <<<"${uri}"
     grep -Fq 'type=xhttp' <<<"${uri}"
+    grep -Fq 'encryption=mlkem768x25519plus.test-client' <<<"${uri}"
     if grep -Fq 'flow=xtls-rprx-vision' <<<"${uri}"; then
       fail "XHTTP + REALITY client unexpectedly uses Vision"
     fi
     grep -Fq 'reality-opts:' "${clients}/xhttp-reality-xr.example.com.yaml"
     grep -Fq 'network: xhttp' "${clients}/xhttp-reality-xr.example.com.yaml"
+    grep -Fq 'encryption: mlkem768x25519plus.test-client' "${clients}/xhttp-reality-xr.example.com.yaml"
+  )
+}
+
+test_xhttp_reality_encryption_reuse() {
+  (
+    local existing
+    existing='{"domain":"xr.example.com","uuid":"33333333-3333-4333-8333-333333333333","encryption":"mlkem768x25519plus.test-client","decryption":"mlkem768x25519plus.test-server","vless_auth":"mlkem"}'
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    XHTTP_REALITY_VLESS_ENCRYPTION=1
+    XHTTP_REALITY_VLESS_AUTH_EXPLICIT=0
+    FORCE_XHTTP_REALITY_KEY_ROTATION=0
+    assert_eq "${existing}" "$(prepare_xhttp_reality_vless_encryption "${existing}")"
+
+    local rc
+    set +e
+    (
+      XHTTP_REALITY_VLESS_ENCRYPTION=0
+      FORCE_XHTTP_REALITY_KEY_ROTATION=0
+      prepare_xhttp_reality_vless_encryption "${existing}" >/dev/null 2>&1
+    )
+    rc=$?
+    set -e
+    assert_eq 1 "${rc}"
+
+    XHTTP_REALITY_VLESS_ENCRYPTION=0
+    FORCE_XHTTP_REALITY_KEY_ROTATION=1
+    prepare_xhttp_reality_vless_encryption "${existing}" \
+      | jq -e '.encryption == null and .decryption == null and .vless_auth == null' >/dev/null
   )
 }
 
@@ -729,6 +769,7 @@ run_test 'process lock' test_process_lock
 run_test 'certificate renewal detection' test_certificate_renewal_detection
 run_test 'config builders' test_config_builders
 run_test 'xhttp reality client' test_xhttp_reality_client
+run_test 'xhttp reality encryption reuse' test_xhttp_reality_encryption_reuse
 run_test 'xhttp reality nginx fallback' test_xhttp_reality_nginx
 run_test 'list export' test_list_export
 run_test 'protocol scope' test_protocol_scope

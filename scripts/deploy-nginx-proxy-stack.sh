@@ -116,6 +116,13 @@ XHTTP_VLESS_AUTH="${XHTTP_VLESS_AUTH:-mlkem}"
 FORCE_XHTTP_KEY_ROTATION="${FORCE_XHTTP_KEY_ROTATION:-0}"
 XHTTP_ENCRYPTION="${XHTTP_ENCRYPTION:-}"
 XHTTP_DECRYPTION="${XHTTP_DECRYPTION:-}"
+XHTTP_REALITY_VLESS_ENCRYPTION="${XHTTP_REALITY_VLESS_ENCRYPTION:-}"
+XHTTP_REALITY_VLESS_AUTH_EXPLICIT=0
+[[ -n "${XHTTP_REALITY_VLESS_AUTH:-}" ]] && XHTTP_REALITY_VLESS_AUTH_EXPLICIT=1
+XHTTP_REALITY_VLESS_AUTH="${XHTTP_REALITY_VLESS_AUTH:-mlkem}"
+FORCE_XHTTP_REALITY_KEY_ROTATION="${FORCE_XHTTP_REALITY_KEY_ROTATION:-0}"
+XHTTP_REALITY_ENCRYPTION="${XHTTP_REALITY_ENCRYPTION:-}"
+XHTTP_REALITY_DECRYPTION="${XHTTP_REALITY_DECRYPTION:-}"
 ANYTLS_PASSWORD="${ANYTLS_PASSWORD:-}"
 XRAY_VERSION="${XRAY_VERSION:-v26.11.9}"
 SING_BOX_VERSION="${SING_BOX_VERSION:-v1.14.6}"
@@ -243,6 +250,12 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   VLESS Encryption 的身份认证方式，默认 mlkem（抗量子）
   --rotate-xhttp-key
   显式轮换已有 XHTTP 节点的 VLESS Encryption 密钥
+  --xhttp-reality-vless-encryption 0|1
+  为 XHTTP + REALITY 节点开启 VLESS Encryption，默认 0（关闭）
+  --xhttp-reality-vless-auth mlkem|x25519
+  XHTTP + REALITY 的 VLESS Encryption 认证方式，默认 mlkem
+  --rotate-xhttp-reality-key
+  显式轮换已有 XHTTP + REALITY 节点的 VLESS Encryption 密钥
   --reality-port PORT
   --anytls-port PORT
   --https-port PORT
@@ -295,7 +308,11 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   XHTTP_VLESS_ENCRYPTION=0|1（留空时交互安装会询问）
   XHTTP_VLESS_AUTH=mlkem|x25519
   XHTTP_ENCRYPTION=enc XHTTP_DECRYPTION=dec
-  （手工指定 VLESS Encryption 参数，需成对提供；留空则由 xray vlessenc 生成）
+  （手工指定 XHTTP VLESS Encryption 参数，需成对提供；留空则由 xray vlessenc 生成）
+  XHTTP_REALITY_VLESS_ENCRYPTION=0|1
+  XHTTP_REALITY_VLESS_AUTH=mlkem|x25519
+  XHTTP_REALITY_ENCRYPTION=enc XHTTP_REALITY_DECRYPTION=dec
+  （手工指定 XHTTP + REALITY VLESS Encryption 参数，需成对提供）
 
 再次执行 install 可补齐尚未安装的协议。已有节点的 UUID、路径、REALITY
 密钥、AnyTLS 密码、证书和静态站会复用。默认只检查和处理本次 --mode 对应
@@ -511,6 +528,25 @@ validate_flags() {
     [[ "${XHTTP_ENCRYPTION}" =~ ^mlkem768x25519plus\. ]] \
       || die "XHTTP_ENCRYPTION 必须是 mlkem768x25519plus 开头的客户端参数。"
   fi
+  [[ -z "${XHTTP_REALITY_VLESS_ENCRYPTION}" || "${XHTTP_REALITY_VLESS_ENCRYPTION}" == "0" || "${XHTTP_REALITY_VLESS_ENCRYPTION}" == "1" ]] \
+    || die "XHTTP_REALITY_VLESS_ENCRYPTION 只能是 0 或 1。"
+  [[ "${XHTTP_REALITY_VLESS_AUTH}" == "mlkem" || "${XHTTP_REALITY_VLESS_AUTH}" == "x25519" ]] \
+    || die "XHTTP_REALITY_VLESS_AUTH 只能是 mlkem 或 x25519。"
+  if [[ -n "${XHTTP_REALITY_ENCRYPTION}" || -n "${XHTTP_REALITY_DECRYPTION}" ]]; then
+    if [[ -z "${XHTTP_REALITY_ENCRYPTION}" || -z "${XHTTP_REALITY_DECRYPTION}" ]]; then
+      die "XHTTP_REALITY_ENCRYPTION 与 XHTTP_REALITY_DECRYPTION 必须成对提供。"
+    fi
+    [[ "${XHTTP_REALITY_VLESS_ENCRYPTION}" == "1" ]] \
+      || die "提供 XHTTP_REALITY_ENCRYPTION/XHTTP_REALITY_DECRYPTION 时需要同时开启 VLESS Encryption。"
+  fi
+  if [[ -n "${XHTTP_REALITY_DECRYPTION}" ]]; then
+    [[ "${XHTTP_REALITY_DECRYPTION}" =~ ^mlkem768x25519plus\. ]] \
+      || die "XHTTP_REALITY_DECRYPTION 必须是 mlkem768x25519plus 开头的服务端参数。"
+  fi
+  if [[ -n "${XHTTP_REALITY_ENCRYPTION}" ]]; then
+    [[ "${XHTTP_REALITY_ENCRYPTION}" =~ ^mlkem768x25519plus\. ]] \
+      || die "XHTTP_REALITY_ENCRYPTION 必须是 mlkem768x25519plus 开头的客户端参数。"
+  fi
   [[ "${XRAY_VERSION}" == "latest" || "${XRAY_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || die "XRAY_VERSION 必须是 latest 或 x.y.z / vx.y.z。"
   [[ "${SING_BOX_VERSION}" == "latest" || "${SING_BOX_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
@@ -645,6 +681,10 @@ parse_args() {
         FORCE_XHTTP_KEY_ROTATION=1
         shift
         ;;
+      --rotate-xhttp-reality-key)
+        FORCE_XHTTP_REALITY_KEY_ROTATION=1
+        shift
+        ;;
       --no-install-cli)
         INSTALL_CLI=0
         shift
@@ -672,6 +712,17 @@ parse_args() {
         (($# >= 2)) || die "--xhttp-vless-auth 缺少参数。"
         XHTTP_VLESS_AUTH="$2"
         XHTTP_VLESS_AUTH_EXPLICIT=1
+        shift 2
+        ;;
+      --xhttp-reality-vless-encryption)
+        (($# >= 2)) || die "--xhttp-reality-vless-encryption 缺少参数。"
+        XHTTP_REALITY_VLESS_ENCRYPTION="$2"
+        shift 2
+        ;;
+      --xhttp-reality-vless-auth)
+        (($# >= 2)) || die "--xhttp-reality-vless-auth 缺少参数。"
+        XHTTP_REALITY_VLESS_AUTH="$2"
+        XHTTP_REALITY_VLESS_AUTH_EXPLICIT=1
         shift 2
         ;;
       -h|--help)
@@ -863,6 +914,42 @@ MENU
       ;;
     *)
       XHTTP_VLESS_ENCRYPTION="0"
+      ;;
+  esac
+}
+
+choose_xhttp_reality_vless_encryption() {
+  local choice
+  if [[ -n "${XHTTP_REALITY_VLESS_ENCRYPTION}" ]]; then
+    return 0
+  fi
+  choice="$(state_value xhttp-reality decryption)"
+  if [[ -n "${choice}" ]]; then
+    XHTTP_REALITY_VLESS_ENCRYPTION="1"
+    return 0
+  fi
+  if ! [[ -t 0 ]]; then
+    XHTTP_REALITY_VLESS_ENCRYPTION="0"
+    return 0
+  fi
+  cat <<'MENU'
+是否为 XHTTP + REALITY 节点开启 VLESS Encryption？
+  1. 开启（ML-KEM-768 抗量子认证，推荐）
+  2. 开启（X25519 认证，握手更轻，不抗量子）
+  3. 不开启（仅依赖 REALITY，默认）
+MENU
+  read -r -p "请输入选项 [1-3，直接回车为 3]: " choice || choice=""
+  case "${choice}" in
+    1)
+      XHTTP_REALITY_VLESS_ENCRYPTION="1"
+      XHTTP_REALITY_VLESS_AUTH="mlkem"
+      ;;
+    2)
+      XHTTP_REALITY_VLESS_ENCRYPTION="1"
+      XHTTP_REALITY_VLESS_AUTH="x25519"
+      ;;
+    *)
+      XHTTP_REALITY_VLESS_ENCRYPTION="0"
       ;;
   esac
 }
@@ -1562,12 +1649,19 @@ generate_vless_encryption() {
   printf '%s\n%s\n' "${decryption}" "${encryption}"
 }
 
-prepare_xhttp_vless_encryption() {
-  # 入参为已构建的 XHTTP 节点 JSON，输出补全 VLESS Encryption 参数后的节点 JSON。
-  local existing="$1" want_encryption auth existing_encryption existing_decryption existing_auth
+prepare_vless_encryption() {
+  local label="$1"
+  local rotate_flag="$2"
+  local want_encryption="$3"
+  local configured_auth="$4"
+  local auth_explicit="$5"
+  local force_rotation="$6"
+  local configured_encryption="$7"
+  local configured_decryption="$8"
+  local existing="$9"
+  local existing_encryption existing_decryption existing_auth auth
   local encryption decryption key_lines
 
-  want_encryption="${XHTTP_VLESS_ENCRYPTION}"
   if [[ -z "${want_encryption}" && -n "$(jq -r '.decryption // empty' <<<"${existing}")" ]]; then
     want_encryption="1"
   fi
@@ -1577,43 +1671,69 @@ prepare_xhttp_vless_encryption() {
   existing_decryption="$(jq -r '.decryption // empty' <<<"${existing}")"
 
   if [[ "${want_encryption}" == "0" ]]; then
-    if [[ -n "${existing_decryption}" && "${FORCE_XHTTP_KEY_ROTATION}" != "1" ]]; then
-      die "关闭已有 VLESS Encryption 会更换凭据，必须显式传入 --rotate-xhttp-key。"
+    if [[ -n "${existing_decryption}" && "${force_rotation}" != "1" ]]; then
+      die "关闭已有 VLESS Encryption 会更换凭据，必须显式传入 ${rotate_flag}。"
     fi
     printf '%s' "$(jq -c 'del(.encryption, .decryption, .vless_auth)' <<<"${existing}")"
     return 0
   fi
 
-  if [[ -n "${existing_decryption}" && "${FORCE_XHTTP_KEY_ROTATION}" != "1" ]]; then
-    if [[ -n "${XHTTP_ENCRYPTION}" || -n "${XHTTP_DECRYPTION}" ]]; then
-      if [[ "${XHTTP_ENCRYPTION}" == "${existing_encryption}" && "${XHTTP_DECRYPTION}" == "${existing_decryption}" ]]; then
+  if [[ -n "${existing_decryption}" && "${force_rotation}" != "1" ]]; then
+    if [[ -n "${configured_encryption}" || -n "${configured_decryption}" ]]; then
+      if [[ "${configured_encryption}" == "${existing_encryption}" && "${configured_decryption}" == "${existing_decryption}" ]]; then
         printf '%s' "${existing}"
         return 0
       fi
-      die "XHTTP 已开启 VLESS Encryption，替换密钥必须显式传入 --rotate-xhttp-key。"
+      die "${label} 已开启 VLESS Encryption，替换密钥必须显式传入 ${rotate_flag}。"
     fi
-    [[ -n "${existing_encryption}" ]] || die "XHTTP 状态文件缺少客户端 encryption 参数，无法安全复用。"
+    [[ -n "${existing_encryption}" ]] || die "${label} 状态文件缺少客户端 encryption 参数，无法安全复用。"
     printf '%s' "${existing}"
     return 0
   fi
 
-  if [[ -n "${XHTTP_ENCRYPTION}" || -n "${XHTTP_DECRYPTION}" ]]; then
-    printf '%s' "$(jq -c --arg e "${XHTTP_ENCRYPTION}" --arg d "${XHTTP_DECRYPTION}" \
+  if [[ -n "${configured_encryption}" || -n "${configured_decryption}" ]]; then
+    printf '%s' "$(jq -c --arg e "${configured_encryption}" --arg d "${configured_decryption}" \
       '.encryption = $e | .decryption = $d' <<<"${existing}")"
     return 0
   fi
 
   existing_auth="$(jq -r '.vless_auth // empty' <<<"${existing}")"
-  auth="${XHTTP_VLESS_AUTH}"
-  if [[ "${XHTTP_VLESS_AUTH_EXPLICIT}" != "1" && -n "${existing_auth}" ]]; then
+  auth="${configured_auth}"
+  if [[ "${auth_explicit}" != "1" && -n "${existing_auth}" ]]; then
     auth="${existing_auth}"
   fi
-  info "生成 VLESS Encryption 参数（认证方式：${auth}）" >&2
+  info "生成 ${label} VLESS Encryption 参数（认证方式：${auth}）" >&2
   key_lines="$(generate_vless_encryption "${auth}")"
   decryption="$(sed -n '1p' <<<"${key_lines}")"
   encryption="$(sed -n '2p' <<<"${key_lines}")"
   printf '%s' "$(jq -c --arg e "${encryption}" --arg d "${decryption}" --arg a "${auth}" \
     '.encryption = $e | .decryption = $d | .vless_auth = $a' <<<"${existing}")"
+}
+
+prepare_xhttp_vless_encryption() {
+  prepare_vless_encryption \
+    "XHTTP" \
+    "--rotate-xhttp-key" \
+    "${XHTTP_VLESS_ENCRYPTION}" \
+    "${XHTTP_VLESS_AUTH}" \
+    "${XHTTP_VLESS_AUTH_EXPLICIT}" \
+    "${FORCE_XHTTP_KEY_ROTATION}" \
+    "${XHTTP_ENCRYPTION}" \
+    "${XHTTP_DECRYPTION}" \
+    "$1"
+}
+
+prepare_xhttp_reality_vless_encryption() {
+  prepare_vless_encryption \
+    "XHTTP + REALITY" \
+    "--rotate-xhttp-reality-key" \
+    "${XHTTP_REALITY_VLESS_ENCRYPTION}" \
+    "${XHTTP_REALITY_VLESS_AUTH}" \
+    "${XHTTP_REALITY_VLESS_AUTH_EXPLICIT}" \
+    "${FORCE_XHTTP_REALITY_KEY_ROTATION}" \
+    "${XHTTP_REALITY_ENCRYPTION}" \
+    "${XHTTP_REALITY_DECRYPTION}" \
+    "$1"
 }
 
 protocol_is_requested() {
@@ -1900,7 +2020,7 @@ prepare_xhttp_reality_node() {
   validate_port "${port}" || die "XHTTP + REALITY 端口不合法：${port}"
   node_name="${existing_name:-XHTTP-REALITY-$(site_brand "${domain}")}"
 
-  node_json="$(jq -n \
+  node_json="$(prepare_xhttp_reality_vless_encryption "$(jq -n \
     --arg domain "${domain}" \
     --arg uuid "${uuid}" \
     --arg path "${path}" \
@@ -1909,7 +2029,7 @@ prepare_xhttp_reality_node() {
     --arg public_key "${public_key}" \
     --arg short_id "${short_id}" \
     --argjson port "${port}" \
-    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:"packet-up", private_key:$private_key, public_key:$public_key, short_id:$short_id, site_variant:4}')"
+    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:"packet-up", private_key:$private_key, public_key:$public_key, short_id:$short_id, site_variant:4}')")"
   set_new_state_node "xhttp_reality" "${node_json}"
 }
 
@@ -2577,6 +2697,7 @@ CLIENT_XHTTP
 
 write_xhttp_reality_client() {
   local node domain uuid path node_name public_key short_id file uri_file node_name_yaml node_name_encoded path_encoded uri
+  local vless_encryption encryption_yaml encryption_encoded
   node="$(jq -c '.xhttp_reality // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
@@ -2588,6 +2709,11 @@ write_xhttp_reality_client() {
   file="${CLIENT_DIR}/xhttp-reality-${domain}.yaml"
   uri_file="${CLIENT_DIR}/xhttp-reality-${domain}.uri"
   node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
+  vless_encryption="$(jq -r '.encryption // empty' <<<"${node}")"
+  encryption_yaml=""
+  if [[ -n "${vless_encryption}" ]]; then
+    encryption_yaml="encryption: ${vless_encryption}"
+  fi
 
   local tmp
   tmp="$(mktemp "${CLIENT_DIR}/.xhttp-reality.XXXXXX")"
@@ -2598,6 +2724,7 @@ proxies:
     server: ${domain}
     port: 443
     uuid: ${uuid}
+    ${encryption_yaml}
     udp: true
     tls: true
     servername: ${domain}
@@ -2624,7 +2751,8 @@ CLIENT_XHTTP_REALITY
 
   node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
   path_encoded="$(printf '%s' "${path}" | jq -sRr @uri)"
-  uri="vless://${uuid}@${domain}:443?encryption=none&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2#${node_name_encoded}"
+  encryption_encoded="$(printf '%s' "${vless_encryption:-none}" | jq -sRr @uri)"
+  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2#${node_name_encoded}"
   tmp="$(mktemp "${CLIENT_DIR}/.xhttp-reality-uri.XXXXXX")"
   printf '%s\n' "${uri}" >"${tmp}"
   chmod 0600 "${tmp}"
@@ -2757,7 +2885,7 @@ build_xray_config_json() {
           protocol: "vless",
           settings: {
             clients: [{id: .uuid, flow: ""}],
-            decryption: "none"
+            decryption: (.decryption // "none")
           },
           streamSettings: {
             network: "xhttp",
@@ -3157,6 +3285,7 @@ show_nodes() {
 
   if jq -e '.xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
     local xr_domain xr_uuid xr_path xr_name xr_port xr_public xr_short xr_uri cert_file
+    local xr_encryption xr_decryption xr_auth
     xr_domain="$(jq -r '.xhttp_reality.domain' "${STATE_FILE}")"
     xr_uuid="$(jq -r '.xhttp_reality.uuid' "${STATE_FILE}")"
     xr_path="$(jq -r '.xhttp_reality.path' "${STATE_FILE}")"
@@ -3172,6 +3301,16 @@ show_nodes() {
     echo "域名:          ${xr_domain}"
     echo "公网端口:      443"
     echo "传输协议:      VLESS XHTTP + REALITY (packet-up)"
+    if [[ -n "$(jq -r '.xhttp_reality.encryption // empty' "${STATE_FILE}")" ]]; then
+      xr_auth="$(jq -r '.xhttp_reality.vless_auth // "mlkem"' "${STATE_FILE}")"
+      xr_encryption="$(jq -r '.xhttp_reality.encryption' "${STATE_FILE}")"
+      xr_decryption="$(jq -r '.xhttp_reality.decryption' "${STATE_FILE}")"
+      echo "VLESS 加密:    已启用（认证：${xr_auth}）"
+      echo "Encryption:    $(display_secret "${xr_encryption}")"
+      echo "Decryption:    $(display_secret "${xr_decryption}")"
+    else
+      echo "VLESS 加密:    未启用（decryption: none）"
+    fi
     echo "UUID:          $(display_secret "${xr_uuid}")"
     echo "路径:          ${xr_path}"
     echo "SNI:           ${xr_domain}"
@@ -3328,8 +3467,11 @@ export_surge_content() {
     path="$(jq -r '.path' <<<"${node}")"
     public_key="$(jq -r '.public_key' <<<"${node}")"
     short_id="$(jq -r '.short_id' <<<"${node}")"
-    printf '%s = vless, %s, 443, username=%s, sni=%s, reality-public-key=%s, reality-short-id=%s, client-fingerprint=chrome, xhttp=true, xhttp-path=%s, xhttp-host=%s, xhttp-mode=packet-up\n' \
-      "${node_name}" "${domain}" "${uuid}" "${domain}" "${public_key}" "${short_id}" "${path}" "${domain}"
+    encryption="$(jq -r '.encryption // empty' <<<"${node}")"
+    printf '%s = vless, %s, 443, username=%s, ' "${node_name}" "${domain}" "${uuid}"
+    [[ -n "${encryption}" ]] && printf 'encryption=%s, ' "${encryption}"
+    printf 'sni=%s, reality-public-key=%s, reality-short-id=%s, client-fingerprint=chrome, xhttp=true, xhttp-path=%s, xhttp-host=%s, xhttp-mode=packet-up\n' \
+      "${domain}" "${public_key}" "${short_id}" "${path}" "${domain}"
   fi
 
   if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
@@ -3386,6 +3528,7 @@ export_json_content() {
       domain: .xhttp_reality.domain,
       port: 443,
       uuid: .xhttp_reality.uuid,
+      encryption: (.xhttp_reality.encryption // null),
       path: .xhttp_reality.path,
       mode: "packet-up",
       public_key: .xhttp_reality.public_key,
@@ -3894,6 +4037,7 @@ show_status() {
     else "REALITY\n  未安装" end,
     if .xhttp_reality != null then
       "XHTTP + REALITY\n  域名: \(.xhttp_reality.domain)\n  UUID: \(secret(.xhttp_reality.uuid))\n  路径: \(.xhttp_reality.path)\n  ShortId: \(.xhttp_reality.short_id)\n  内部端口: \(.xhttp_reality.port)\n  本地回落: 127.0.0.1:" + (.https_fallback_port // 8446 | tostring)
+      + "\n  VLESS 加密: " + (if (.xhttp_reality.decryption // "none") != "none" then "已启用（认证：" + (.xhttp_reality.vless_auth // "mlkem") + "）" else "未启用" end)
     else "XHTTP + REALITY\n  未安装" end,
     if .anytls != null then
       "ANYTLS\n  域名: \(.anytls.domain)\n  密码: \(secret(.anytls.password))\n  内部端口: \(.anytls.port)"
@@ -3932,7 +4076,7 @@ show_status() {
 }
 
 print_install_summary() {
-  local xhttp_domain reality_domain xhttp_reality_domain xhttp_reality_state_port anytls_domain
+  local xhttp_domain reality_domain xhttp_reality_domain xhttp_reality_state_port xhttp_reality_vless_auth anytls_domain
   xhttp_domain="$(jq -r '.xhttp.domain // empty' "${STATE_FILE}")"
   reality_domain="$(jq -r '.reality.domain // empty' "${STATE_FILE}")"
   xhttp_reality_domain="$(jq -r '.xhttp_reality.domain // empty' "${STATE_FILE}")"
@@ -3962,6 +4106,12 @@ print_install_summary() {
     echo "XHTTP+REALITY 客户端: ${CLIENT_DIR}/xhttp-reality-${xhttp_reality_domain}.yaml"
     echo "XHTTP+REALITY URI: ${CLIENT_DIR}/xhttp-reality-${xhttp_reality_domain}.uri"
     echo "XHTTP+REALITY 内部端口: 127.0.0.1:${xhttp_reality_state_port:-${XHTTP_REALITY_PORT}}"
+    xhttp_reality_vless_auth="$(jq -r 'if .xhttp_reality.decryption == null or .xhttp_reality.decryption == "none" then empty else .xhttp_reality.vless_auth // "mlkem" end' "${STATE_FILE}")"
+    if [[ -n "${xhttp_reality_vless_auth}" ]]; then
+      echo "XHTTP+REALITY VLESS 加密: 已启用（认证：${xhttp_reality_vless_auth}）"
+    else
+      echo "XHTTP+REALITY VLESS 加密: 未启用"
+    fi
   fi
   if [[ -n "${anytls_domain}" ]]; then
     echo "AnyTLS 域名:     ${anytls_domain}"
@@ -4077,6 +4227,9 @@ main() {
 
   if [[ "${MODE}" == "all" || "${MODE}" == "xhttp" ]]; then
     choose_xhttp_vless_encryption
+  fi
+  if [[ "${MODE}" == "all" || "${MODE}" == "xhttp-reality" ]]; then
+    choose_xhttp_reality_vless_encryption
   fi
 
   if [[ "${INTERACTIVE}" == "1" && -z "${CERT_EMAIL}" && -t 0 ]]; then

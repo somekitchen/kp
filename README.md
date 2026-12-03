@@ -6,7 +6,7 @@ Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI �
 
 - XHTTP：Nginx TLS + XHTTP packet-up
 - REALITY：Xray VLESS TCP + REALITY + Vision
-- XHTTP + REALITY：Xray VLESS XHTTP + REALITY，支持本地 Nginx 静态站回落
+- XHTTP + REALITY：Xray VLESS XHTTP + REALITY，支持本地 Nginx 静态站回落和可选 ML-KEM VLESS Encryption
 - AnyTLS：sing-box
 - Let's Encrypt HTTP-01 证书与自动续期
 - Clash / Surge / URI / JSON 客户端配置导出
@@ -105,7 +105,7 @@ sudo kl install anytls --anytls-domain anytls.example.com
 sudo kl install all
 ```
 
-默认只处理本次 `--mode` 对应协议。已有 XHTTP 密钥默认复用，只有显式传入 `--rotate-xhttp-key` 才会轮换。
+默认只处理本次 `--mode` 对应协议。已有 XHTTP / XHTTP + REALITY 的 VLESS Encryption 密钥默认复用，只有分别显式传入 `--rotate-xhttp-key` 或 `--rotate-xhttp-reality-key` 才会轮换。
 
 需要同时重检并修复其它已安装协议时：
 
@@ -129,7 +129,19 @@ sudo kl install xhttp-reality \
   --email you@example.com
 ```
 
+开启 VLESS Encryption（ML-KEM-768）：
+
+```bash
+sudo kl install xhttp-reality \
+  --xhttp-reality-domain xhttp-reality.example.com \
+  --xhttp-reality-vless-encryption 1 \
+  --xhttp-reality-vless-auth mlkem \
+  --email you@example.com
+```
+
 该模式使用 REALITY 代替普通 XHTTP 的公共 TLS 终止，因此适合直连服务器，不应放在 CDN 后面。该模式不使用 XTLS Vision；Vision 仅用于现有 REALITY 节点。
+
+VLESS Encryption 默认关闭。`mlkem` 使用 ML-KEM-768，属于后量子认证；`x25519` 握手更轻但不抗量子。开启后客户端必须同时支持 `REALITY + XHTTP + VLESS Encryption`，移动端和第三方客户端兼容性会比普通 REALITY 更窄。
 
 ## 卸载
 
