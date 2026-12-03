@@ -35,7 +35,7 @@ kl - kp 代理栈管理
 
 参数：
   MODE: all / xhttp / reality / anytls
-  FORMAT: clash / surge / uri / json
+  FORMAT: clash / surge / uri / json / list
   默认 --mode all；bbr 状态可直接查看，开启需要 sudo
 
 别名：
@@ -192,10 +192,11 @@ menu_export() {
   2. Surge   -> ${EXPORT_DIR}/surge.conf
   3. URI     -> ${EXPORT_DIR}/nodes.uri
   4. JSON    -> ${EXPORT_DIR}/nodes.json
-  5. 全部导出
+  5. List    -> ${EXPORT_DIR}/nodes.list
+  6. 全部导出
   0. 返回主菜单
 MENU
-    read -r -p "请选择 [0-5]: " choice || return 0
+    read -r -p "请选择 [0-6]: " choice || return 0
     if ! require_deploy_script; then
       menu_pause
       continue
@@ -205,11 +206,13 @@ MENU
       2) export_menu_file surge "${EXPORT_DIR}/surge.conf" || true; menu_pause ;;
       3) export_menu_file uri "${EXPORT_DIR}/nodes.uri" || true; menu_pause ;;
       4) export_menu_file json "${EXPORT_DIR}/nodes.json" || true; menu_pause ;;
-      5)
+      5) export_menu_file list "${EXPORT_DIR}/nodes.list" || true; menu_pause ;;
+      6)
         export_menu_file clash "${EXPORT_DIR}/clash.yaml" || true
         export_menu_file surge "${EXPORT_DIR}/surge.conf" || true
         export_menu_file uri "${EXPORT_DIR}/nodes.uri" || true
         export_menu_file json "${EXPORT_DIR}/nodes.json" || true
+        export_menu_file list "${EXPORT_DIR}/nodes.list" || true
         menu_pause
         ;;
       0) return 0 ;;

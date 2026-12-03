@@ -210,9 +210,10 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   sudo bash deploy-nginx-proxy-stack.sh export --format surge --output ./surge-nodes.conf
   sudo bash deploy-nginx-proxy-stack.sh export --format uri
   sudo bash deploy-nginx-proxy-stack.sh export --format json --output ./nodes.json
+  sudo bash deploy-nginx-proxy-stack.sh export --format list --output ./nodes.list
 
 参数：
-  --format clash|surge|uri|json
+  --format clash|surge|uri|json|list
   --output FILE|-（- 表示输出到终端）
   --mode all|xhttp|reality|anytls
   --xhttp-domain DOMAIN
@@ -642,8 +643,8 @@ parse_args() {
 
   if [[ "${ACTION}" == "export" ]]; then
     case "${EXPORT_FORMAT}" in
-      clash|surge|uri|json) ;;
-      *) die "--format 只能是 clash、surge、uri 或 json。" ;;
+      clash|surge|uri|json|list) ;;
+      *) die "--format 只能是 clash、surge、uri、json 或 list。" ;;
     esac
   elif [[ "${EXPORT_FORMAT}" != "clash" || "${EXPORT_OUTPUT}" != "-" ]]; then
     die "--format 和 --output 只能与 export 命令一起使用。"
@@ -2974,6 +2975,59 @@ export_json_content() {
   }' "${STATE_FILE}"
 }
 
+list_field() {
+  printf '%s' "$1" | tr '\t\r\n' '   '
+}
+
+export_list_content() {
+  local node domain node_name credential parameters uri
+
+  printf '# kp node list\n'
+  printf '# generated_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf 'protocol\tname\taddress\tport\tcredential_type\tcredential\tparameters\turi\n'
+
+  if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
+    node="$(jq -c '.xhttp' "${STATE_FILE}")"
+    domain="$(jq -r '.domain' <<<"${node}")"
+    node_name="$(jq -r '.node_name' <<<"${node}")"
+    credential="$(jq -r '.uuid' <<<"${node}")"
+    parameters="path=$(jq -r '.path' <<<"${node}")"
+    parameters+=";mode=packet-up;alpn=h2"
+    parameters+=";encryption=$(jq -r '.encryption // "none"' <<<"${node}")"
+    parameters+=";vless_auth=$(jq -r '.vless_auth // "none"' <<<"${node}")"
+    uri="$(cat "${CLIENT_DIR}/xhttp-${domain}.uri" 2>/dev/null || true)"
+    printf 'xhttp\t%s\t%s\t443\tuuid\t%s\t%s\t%s\n' \
+      "$(list_field "${node_name}")" "$(list_field "${domain}")" \
+      "$(list_field "${credential}")" "$(list_field "${parameters}")" "$(list_field "${uri}")"
+  fi
+
+  if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
+    node="$(jq -c '.reality' "${STATE_FILE}")"
+    domain="$(jq -r '.domain' <<<"${node}")"
+    node_name="$(jq -r '.node_name' <<<"${node}")"
+    credential="$(jq -r '.uuid' <<<"${node}")"
+    parameters="flow=$(jq -r '.flow' <<<"${node}")"
+    parameters+=";public_key=$(jq -r '.public_key' <<<"${node}")"
+    parameters+=";short_id=$(jq -r '.short_id' <<<"${node}")"
+    uri="$(cat "${CLIENT_DIR}/reality-${domain}.uri" 2>/dev/null || true)"
+    printf 'reality\t%s\t%s\t443\tuuid\t%s\t%s\t%s\n' \
+      "$(list_field "${node_name}")" "$(list_field "${domain}")" \
+      "$(list_field "${credential}")" "$(list_field "${parameters}")" "$(list_field "${uri}")"
+  fi
+
+  if jq -e '.anytls != null' "${STATE_FILE}" >/dev/null; then
+    node="$(jq -c '.anytls' "${STATE_FILE}")"
+    domain="$(jq -r '.domain' <<<"${node}")"
+    node_name="$(jq -r '.node_name' <<<"${node}")"
+    credential="$(jq -r '.password' <<<"${node}")"
+    parameters="sni=${domain};security=tls;alpn=h2,http/1.1;client_fingerprint=chrome"
+    uri="$(cat "${CLIENT_DIR}/anytls-${domain}.uri" 2>/dev/null || true)"
+    printf 'anytls\t%s\t%s\t443\tpassword\t%s\t%s\t%s\n' \
+      "$(list_field "${node_name}")" "$(list_field "${domain}")" \
+      "$(list_field "${credential}")" "$(list_field "${parameters}")" "$(list_field "${uri}")"
+  fi
+}
+
 export_client_config() {
   require_root
   [[ -f "${STATE_FILE}" ]] || die "尚未部署节点，找不到状态文件：${STATE_FILE}"
@@ -2987,6 +3041,7 @@ export_client_config() {
     surge) export_surge_content >"${tmp}" ;;
     uri) export_uri_content >"${tmp}" ;;
     json) export_json_content >"${tmp}" ;;
+    list) export_list_content >"${tmp}" ;;
     *) rm -f "${tmp}"; die "未知导出格式：${EXPORT_FORMAT}" ;;
   esac
   chmod 0600 "${tmp}"
