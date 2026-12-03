@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_SCRIPT="${KL_DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}"
 UNINSTALL_SCRIPT="${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-nginx-xhttp-reality.sh}"
 WEB_INSTALL_SCRIPT="${KL_WEB_INSTALL_SCRIPT:-${SCRIPT_DIR}/install-web-panel.sh}"
+WEB_UNINSTALL_SCRIPT="${KL_WEB_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-web-panel.sh}"
 STATE_FILE="${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}"
 EXPORT_DIR="${KL_EXPORT_DIR:-/root/kp-exports}"
 VERSION_FILE="${KP_VERSION_FILE:-}"
@@ -25,7 +26,7 @@ kl - kp 代理栈管理
 
 命令：
   sudo kl install TARGET [OPTIONS]
-  sudo kl uninstall [--mode MODE] [--yes]
+  sudo kl uninstall TARGET [OPTIONS]
   sudo kl status
   sudo kl nodes
   sudo kl nodes --show-secrets
@@ -37,7 +38,7 @@ kl - kp 代理栈管理
 参数：
   TARGET: web / all / xhttp / reality / anytls
   FORMAT: clash / surge / uri / json / list
-  kl install 必须指定 TARGET；bbr 状态可直接查看，开启需要 sudo
+  kl install/uninstall 必须指定 TARGET；bbr 状态可直接查看，开启需要 sudo
 
 别名：
   i=install  u=uninstall  s=status
@@ -48,6 +49,9 @@ kl - kp 代理栈管理
   sudo kl install xhttp --repair-existing
   sudo kl install all
   sudo kl install web
+  sudo kl uninstall xhttp --yes
+  sudo kl uninstall all --yes
+  sudo kl uninstall web
   sudo kl export --format clash --output ./clash.yaml
 USAGE
 }
@@ -325,15 +329,6 @@ kl_main() {
     exit $?
   fi
 
-  # Uninstall retains its legacy --mode option for compatibility.
-  has_mode=0
-  for arg in "$@"; do
-    if [[ "${arg}" == "--mode" || "${arg}" == --mode=* ]]; then
-      has_mode=1
-      break
-    fi
-  done
-
   case "${1:-help}" in
   menu|m)
     interactive_menu
@@ -390,11 +385,47 @@ kl_main() {
     ;;
   uninstall|u)
     shift
-    [[ -f "${UNINSTALL_SCRIPT}" ]] || { echo "错误：找不到 ${UNINSTALL_SCRIPT}" >&2; exit 1; }
-    if ((has_mode == 0)); then
-      exec bash "${UNINSTALL_SCRIPT}" --mode all "$@"
+    target="${1:-}"
+    if [[ -z "${target}" ]]; then
+      echo "错误：kl uninstall 必须指定目标：web、all、xhttp、reality 或 anytls。" >&2
+      echo "示例：sudo kl uninstall all --yes" >&2
+      exit 1
     fi
-    exec bash "${UNINSTALL_SCRIPT}" "$@"
+    if [[ "${target}" == "--mode" || "${target}" == --mode=* ]]; then
+      echo "错误：kl uninstall 现在要求位置参数，请使用：kl uninstall all|xhttp|reality|anytls|web" >&2
+      exit 1
+    fi
+    shift
+    for arg in "$@"; do
+      if [[ "${arg}" == "--mode" || "${arg}" == --mode=* ]]; then
+        echo "错误：请直接使用 kl uninstall ${target}，不要再传入 --mode。" >&2
+        exit 1
+      fi
+    done
+    case "${target}" in
+      -h|--help|help)
+        usage
+        return 0
+        ;;
+      all|xhttp|reality|anytls)
+        [[ -f "${UNINSTALL_SCRIPT}" ]] \
+          || { echo "错误：找不到 ${UNINSTALL_SCRIPT}" >&2; exit 1; }
+        exec bash "${UNINSTALL_SCRIPT}" --mode "${target}" "$@"
+        ;;
+      web)
+        if [[ -x "${WEB_UNINSTALL_SCRIPT}" || -f "${WEB_UNINSTALL_SCRIPT}" ]]; then
+          exec bash "${WEB_UNINSTALL_SCRIPT}" "$@"
+        fi
+        echo "错误：Web 管理面板后端尚未安装或尚未实现。" >&2
+        echo "当前代码只包含静态 UI 原型，尚未提供 kl uninstall web。" >&2
+        exit 2
+        ;;
+      *)
+        echo "错误：未知卸载目标：${target}" >&2
+        echo "可选目标：web、all、xhttp、reality、anytls。" >&2
+        exit 1
+        ;;
+    esac
     ;;
   status|s)
     shift

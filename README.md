@@ -42,10 +42,10 @@ sudo KP_ARCHIVE_URL=https://github.com/somekitchen/kp/releases/download/v0.2.0/k
 
 ```bash
 sudo kl install all
-sudo kl uninstall
+sudo kl uninstall all
 ```
 
-`kl install` 必须指定安装目标：`web`、`all`、`xhttp`、`reality` 或 `anytls`。安装全部协议使用 `sudo kl install all`；`kl uninstall` 默认卸载全部协议。
+`kl install` 和 `kl uninstall` 都必须指定目标：`web`、`all`、`xhttp`、`reality` 或 `anytls`。安装全部协议使用 `sudo kl install all`，卸载全部协议使用 `sudo kl uninstall all`。
 
 也可以从源码目录安装：
 
@@ -113,9 +113,9 @@ sudo kl install xhttp --repair-existing
 ## 卸载
 
 ```bash
-sudo kl uninstall
-sudo kl uninstall --yes
-sudo kl uninstall --mode xhttp --yes
+sudo kl uninstall all
+sudo kl uninstall all --yes
+sudo kl uninstall xhttp --yes
 ```
 
 部分卸载会先备份当前状态，再删除选中节点并重建剩余节点。如果重建失败，会自动恢复卸载前的 Nginx、Xray、sing-box、状态文件、客户端配置和静态站；证书、静态站与核心二进制的 `--purge-*` 删除只在卸载成功后执行。

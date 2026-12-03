@@ -177,6 +177,50 @@ test_install_rejects_legacy_mode() {
   grep -Fq '要求位置参数' <<<"${output}" || fail "legacy --mode was not rejected"
 }
 
+test_uninstall_requires_target() {
+  local output rc
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/kl.sh" uninstall 2>&1)"
+  rc=$?
+  set -e
+  assert_eq 1 "${rc}"
+  grep -Fq 'kl uninstall 必须指定目标' <<<"${output}" || fail "missing uninstall target error"
+}
+
+test_uninstall_target_routing() {
+  local fake_uninstall="${TMP_ROOT}/route-uninstall.sh"
+  local args_file="${TMP_ROOT}/route-uninstall-args"
+  cat >"${fake_uninstall}" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${KL_ARGS_FILE}"
+SCRIPT
+  chmod 0755 "${fake_uninstall}"
+  KL_ARGS_FILE="${args_file}" KL_UNINSTALL_SCRIPT="${fake_uninstall}" \
+    bash "${ROOT_DIR}/scripts/kl.sh" uninstall xhttp --yes
+  assert_eq $'--mode\nxhttp\n--yes' "$(cat "${args_file}")"
+
+  local fake_web="${TMP_ROOT}/route-web-uninstall.sh"
+  local web_args_file="${TMP_ROOT}/route-web-uninstall-args"
+  cat >"${fake_web}" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${KL_ARGS_FILE}"
+SCRIPT
+  chmod 0755 "${fake_web}"
+  KL_ARGS_FILE="${web_args_file}" KL_WEB_UNINSTALL_SCRIPT="${fake_web}" \
+    bash "${ROOT_DIR}/scripts/kl.sh" uninstall web --yes
+  assert_eq $'--yes' "$(cat "${web_args_file}")"
+}
+
+test_uninstall_rejects_legacy_mode() {
+  local output rc
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/kl.sh" uninstall --mode xhttp 2>&1)"
+  rc=$?
+  set -e
+  assert_eq 1 "${rc}"
+  grep -Fq '要求位置参数' <<<"${output}" || fail "legacy uninstall --mode was not rejected"
+}
+
 test_secret_redaction() {
   (
     # shellcheck disable=SC1091
@@ -444,6 +488,9 @@ run_test 'kl uninstall error propagation' test_uninstall_error_propagation
 run_test 'kl install requires target' test_install_requires_target
 run_test 'kl install target routing' test_install_target_routing
 run_test 'kl install rejects legacy mode' test_install_rejects_legacy_mode
+run_test 'kl uninstall requires target' test_uninstall_requires_target
+run_test 'kl uninstall target routing' test_uninstall_target_routing
+run_test 'kl uninstall rejects legacy mode' test_uninstall_rejects_legacy_mode
 run_test 'secret redaction' test_secret_redaction
 run_test 'process lock' test_process_lock
 run_test 'certificate renewal detection' test_certificate_renewal_detection

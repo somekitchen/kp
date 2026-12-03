@@ -30,3 +30,4 @@ All notable changes to this project are documented in this file.
 - Uninstall backups now include site configuration, stream configuration, client files, sing-box certificates, and certificate hooks.
 - README now documents the minimum support matrix, pinned installation, locking, redaction, and test commands.
 - `kl install` now requires a positional target: `web`, `all`, `xhttp`, `reality`, or `anytls`.
+- `kl uninstall` now requires the same positional target structure.
