@@ -9,6 +9,7 @@ STATE_DIR="${KP_WEB_STATE_DIR:-/var/lib/kp-web}"
 LOG_DIR="${KP_WEB_LOG_DIR:-/var/log/kp-web}"
 SERVICE_FILE="${KP_WEB_SERVICE_FILE:-/etc/systemd/system/kp-web.service}"
 ALLOW_NONROOT="${KP_ALLOW_NONROOT:-0}"
+SKIP_SYSTEMD="${KP_WEB_SKIP_SYSTEMD:-0}"
 
 ASSUME_YES=0
 PURGE=0
@@ -60,14 +61,14 @@ main() {
   confirm
 
   info "停止 kp-web.service"
-  if command -v systemctl >/dev/null 2>&1; then
+  if [[ "${SKIP_SYSTEMD}" != "1" ]] && command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now kp-web.service >/dev/null 2>&1 || true
   fi
 
   info "删除服务与面板程序"
   rm -f "${SERVICE_FILE}"
   rm -rf -- "${WEB_INSTALL_DIR}"
-  if command -v systemctl >/dev/null 2>&1; then
+  if [[ "${SKIP_SYSTEMD}" != "1" ]] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
     systemctl reset-failed kp-web.service >/dev/null 2>&1 || true
   fi

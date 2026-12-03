@@ -102,7 +102,10 @@ class WebApiTests(unittest.TestCase):
             body = response.read().decode("utf-8")
             return response.status, body
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read().decode("utf-8")
+            try:
+                return exc.code, exc.read().decode("utf-8")
+            finally:
+                exc.close()
 
     def test_login_deploy_export_and_static(self):
         status, _ = self.request("GET", "/api/status")

@@ -45,6 +45,7 @@ run_test() {
     pass
   else
     FAILURES=$((FAILURES + 1))
+    printf 'not ok - %s: test command failed\n' "${CURRENT_TEST}" >&2
   fi
 }
 
@@ -139,6 +140,7 @@ PY
     fi
 
     KP_ALLOW_NONROOT=1 \
+      KP_WEB_SKIP_SYSTEMD=1 \
       KP_INSTALL_DIR="${base}/lib/kp" \
       KP_WEB_INSTALL_DIR="${base}/lib/kp/web" \
       KP_WEB_CONFIG_DIR="${base}/etc/kp-web" \
@@ -150,6 +152,7 @@ PY
     [[ -f "${base}/etc/kp-web/auth.json" ]]
 
     KP_ALLOW_NONROOT=1 \
+      KP_WEB_SKIP_SYSTEMD=1 \
       KP_WEB_CONFIG_DIR="${base}/etc/kp-web" \
       KP_WEB_STATE_DIR="${base}/var/lib/kp-web" \
       KP_WEB_LOG_DIR="${base}/var/log/kp-web" \
