@@ -82,6 +82,9 @@ SCRIPT
   [[ -x "${base}/bin/kl" ]]
   [[ -f "${base}/lib/kp/scripts/lib/common.sh" ]]
   [[ -f "${base}/lib/kp/VERSION" ]]
+  [[ -x "${base}/lib/kp/web/server.py" ]]
+  [[ -x "${base}/lib/kp/scripts/install-web-panel.sh" ]]
+  [[ -x "${base}/lib/kp/scripts/uninstall-web-panel.sh" ]]
   assert_eq "kp $(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")" "$("${base}/bin/kl" version)"
 }
 
@@ -96,6 +99,96 @@ test_web_ui_assets() {
   if command -v node >/dev/null 2>&1; then
     node --check "${ROOT_DIR}/web/app.js"
   fi
+}
+
+test_web_installer_noninteractive() {
+  (
+    local base="${TMP_ROOT}/web-installer"
+    local password_file="${base}/password"
+    mkdir -p "${base}"
+    printf '%s\n' 'correct-horse-battery-staple' >"${password_file}"
+    KP_ALLOW_NONROOT=1 \
+      KP_WEB_SKIP_DEPS=1 \
+      KP_INSTALL_DIR="${base}/lib/kp" \
+      KP_WEB_INSTALL_DIR="${base}/lib/kp/web" \
+      KP_WEB_CONFIG_DIR="${base}/etc/kp-web" \
+      KP_WEB_STATE_DIR="${base}/var/lib/kp-web" \
+      KP_WEB_LOG_DIR="${base}/var/log/kp-web" \
+      KP_WEB_SERVICE_FILE="${base}/systemd/kp-web.service" \
+      bash "${ROOT_DIR}/scripts/install-web-panel.sh" \
+        --non-interactive \
+        --listen 127.0.0.1:18787 \
+        --username admin \
+        --password-file "${password_file}" >/dev/null
+    [[ -x "${base}/lib/kp/web/server.py" ]]
+    [[ -f "${base}/lib/kp/web/index.html" ]]
+    [[ -f "${base}/etc/kp-web/config.json" ]]
+    [[ -f "${base}/etc/kp-web/auth.json" ]]
+    [[ -f "${base}/systemd/kp-web.service" ]]
+    python3 - "${base}/etc/kp-web/auth.json" "${base}/lib/kp/web/server.py" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("server", sys.argv[2])
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+with open(sys.argv[1], encoding="utf-8") as handle:
+    auth = json.load(handle)
+assert server.verify_password(auth, "admin", "correct-horse-battery-staple")
+PY
+    if grep -Fq 'correct-horse-battery-staple' "${base}/etc/kp-web/auth.json"; then
+      fail "plaintext password was stored"
+    fi
+
+    KP_ALLOW_NONROOT=1 \
+      KP_INSTALL_DIR="${base}/lib/kp" \
+      KP_WEB_INSTALL_DIR="${base}/lib/kp/web" \
+      KP_WEB_CONFIG_DIR="${base}/etc/kp-web" \
+      KP_WEB_STATE_DIR="${base}/var/lib/kp-web" \
+      KP_WEB_LOG_DIR="${base}/var/log/kp-web" \
+      KP_WEB_SERVICE_FILE="${base}/systemd/kp-web.service" \
+      bash "${ROOT_DIR}/scripts/uninstall-web-panel.sh" --yes >/dev/null
+    [[ ! -d "${base}/lib/kp/web" ]]
+    [[ -f "${base}/etc/kp-web/auth.json" ]]
+
+    KP_ALLOW_NONROOT=1 \
+      KP_WEB_CONFIG_DIR="${base}/etc/kp-web" \
+      KP_WEB_STATE_DIR="${base}/var/lib/kp-web" \
+      KP_WEB_LOG_DIR="${base}/var/log/kp-web" \
+      bash "${ROOT_DIR}/scripts/uninstall-web-panel.sh" --yes --purge >/dev/null
+    [[ ! -d "${base}/etc/kp-web" ]]
+  )
+}
+
+test_web_installer_generated_credentials() {
+  (
+    local base="${TMP_ROOT}/web-generated"
+    local output="${base}/output"
+    mkdir -p "${base}"
+    KP_ALLOW_NONROOT=1 \
+      KP_WEB_SKIP_DEPS=1 \
+      KP_INSTALL_DIR="${base}/lib/kp" \
+      KP_WEB_INSTALL_DIR="${base}/lib/kp/web" \
+      KP_WEB_CONFIG_DIR="${base}/etc/kp-web" \
+      KP_WEB_STATE_DIR="${base}/var/lib/kp-web" \
+      KP_WEB_LOG_DIR="${base}/var/log/kp-web" \
+      KP_WEB_SERVICE_FILE="${base}/systemd/kp-web.service" \
+      bash "${ROOT_DIR}/scripts/install-web-panel.sh" \
+        --non-interactive \
+        --listen 127.0.0.1:18788 >"${output}"
+    grep -Fq '管理员账号：kp-' "${output}" || fail "generated username missing"
+    grep -Fq '管理员密码：' "${output}" || fail "generated password missing"
+    python3 - "${base}/etc/kp-web/auth.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    auth = json.load(handle)
+assert auth["username"].startswith("kp-")
+assert auth["password_algo"] == "scrypt"
+PY
+  )
+}
+
+test_web_server_tests() {
+  python3 "${ROOT_DIR}/tests/test_web_server.py"
+  python3 "${ROOT_DIR}/tests/test_web_api.py"
 }
 
 test_kl_error_propagation() {
@@ -483,6 +576,9 @@ run_test 'shell syntax' test_shell_syntax
 run_test 'version command' test_version
 run_test 'local installer manifest' test_local_installer_manifest
 run_test 'web ui assets' test_web_ui_assets
+run_test 'web installer noninteractive' test_web_installer_noninteractive
+run_test 'web installer generated credentials' test_web_installer_generated_credentials
+run_test 'web server unit tests' test_web_server_tests
 run_test 'kl deploy error propagation' test_kl_error_propagation
 run_test 'kl uninstall error propagation' test_uninstall_error_propagation
 run_test 'kl install requires target' test_install_requires_target

@@ -58,7 +58,7 @@
           <svg class="icon"><use href="#i-rocket"/></svg><span>部署节点</span>
         </button>
         <button class="nav-item" data-nav="nodes">
-          <svg class="icon"><use href="#i-server"/></svg><span>节点管理</span><span class="nav-count">3</span>
+          <svg class="icon"><use href="#i-server"/></svg><span>节点管理</span><span class="nav-count" id="navNodeCount">0</span>
         </button>
         <button class="nav-item" data-nav="export">
           <svg class="icon"><use href="#i-export"/></svg><span>配置导出</span>
@@ -74,16 +74,16 @@
 
       <div class="sidebar-footer">
         <div class="health-mini">
-          <div class="health-mini-head"><span>服务健康</span><strong>3 / 3</strong></div>
-          <div class="health-track"><span></span></div>
-          <small>所有核心服务运行正常</small>
+          <div class="health-mini-head"><span>服务健康</span><strong id="serviceHealthCount">0 / 3</strong></div>
+          <div class="health-track"><span id="serviceHealthBar"></span></div>
+          <small id="serviceHealthText">等待连接</small>
         </div>
         <div class="admin-row">
           <span class="avatar">ZC</span>
-          <div><strong>zcc20136773</strong><small>管理员</small></div>
+          <div><strong id="currentUsername">zcc20136773</strong><small>管理员</small></div>
           <button class="icon-button" aria-label="账户菜单"><svg class="icon"><use href="#i-chevron"/></svg></button>
         </div>
-        <div class="version-row"><span>kp 0.2.0</span><span class="prototype-badge">UI PROTOTYPE</span></div>
+        <div class="version-row"><span>kp 0.2.0</span><span class="prototype-badge">WEB MVP</span></div>
       </div>
     </aside>
 
@@ -107,8 +107,8 @@
           <div class="page-head overview-head">
             <div>
               <p class="eyebrow">SERVER OVERVIEW</p>
-              <h1>代理栈运行正常</h1>
-              <p class="page-subtitle">三种协议、证书和流量入口均处于预期状态。最近检查于 12 秒前。</p>
+              <h1 id="overviewTitle">代理栈运行正常</h1>
+              <p class="page-subtitle" id="overviewSubtitle">正在读取服务器状态...</p>
             </div>
             <div class="page-actions">
               <button class="button secondary" id="runDoctor"><svg class="icon"><use href="#i-activity"/></svg>运行诊断</button>
@@ -118,23 +118,23 @@
 
           <div class="status-grid">
             <article class="status-card">
-              <div class="status-card-top"><span class="service-icon nginx">N</span><span class="status-pill success"><i></i>运行中</span></div>
+              <div class="status-card-top"><span class="service-icon nginx">N</span><span class="status-pill success" id="nginxStatus"><i></i>运行中</span></div>
               <div><small>入口网关</small><h3>Nginx</h3><p>SNI 分流 · :80 / :443</p></div>
               <div class="sparkline" aria-hidden="true"><span style="--h:35%"></span><span style="--h:55%"></span><span style="--h:42%"></span><span style="--h:70%"></span><span style="--h:58%"></span><span style="--h:82%"></span><span style="--h:74%"></span><span style="--h:92%"></span></div>
             </article>
             <article class="status-card">
-              <div class="status-card-top"><span class="service-icon xray">X</span><span class="status-pill success"><i></i>运行中</span></div>
+              <div class="status-card-top"><span class="service-icon xray">X</span><span class="status-pill success" id="xrayStatus"><i></i>运行中</span></div>
               <div><small>代理内核</small><h3>Xray</h3><p>XHTTP + REALITY</p></div>
               <div class="metric-row"><span>运行时长</span><strong>18d 06h</strong></div>
             </article>
             <article class="status-card">
-              <div class="status-card-top"><span class="service-icon singbox">S</span><span class="status-pill success"><i></i>运行中</span></div>
+              <div class="status-card-top"><span class="service-icon singbox">S</span><span class="status-pill success" id="singboxStatus"><i></i>运行中</span></div>
               <div><small>代理内核</small><h3>sing-box</h3><p>AnyTLS · :8445</p></div>
               <div class="metric-row"><span>运行时长</span><strong>18d 06h</strong></div>
             </article>
             <article class="status-card certificate-card">
               <div class="status-card-top"><span class="service-icon cert"><svg class="icon"><use href="#i-cert"/></svg></span><span class="status-pill neutral">自动续期</span></div>
-              <div><small>TLS 证书</small><h3>64 天</h3><p>3 张证书 · 状态正常</p></div>
+              <div><small>TLS 证书</small><h3 id="certificateDays">64 天</h3><p id="certificateSummary">3 张证书 · 状态正常</p></div>
               <div class="certificate-track"><span></span></div>
             </article>
           </div>
@@ -155,11 +155,11 @@
             <article class="card system-card">
               <div class="card-heading compact"><div><p class="eyebrow">SYSTEM</p><h2>系统状态</h2></div><button class="text-button" data-nav="settings">管理 <svg class="icon"><use href="#i-chevron"/></svg></button></div>
               <div class="system-list">
-                <div class="system-row"><span class="system-label"><i class="dot green"></i>BBR 拥塞控制</span><strong class="success-text">已启用</strong></div>
-                <div class="system-row"><span class="system-label"><i class="dot blue"></i>操作系统</span><strong>Debian 12</strong></div>
-                <div class="system-row"><span class="system-label"><i class="dot amber"></i>磁盘使用率</span><div class="mini-progress"><span style="width:23%"></span></div><strong>23%</strong></div>
-                <div class="system-row"><span class="system-label"><i class="dot purple"></i>内存占用</span><div class="mini-progress purple"><span style="width:41%"></span></div><strong>41%</strong></div>
-                <div class="system-row"><span class="system-label"><i class="dot green"></i>Certbot 定时器</span><strong class="success-text">运行中</strong></div>
+                <div class="system-row"><span class="system-label"><i class="dot green"></i>BBR 拥塞控制</span><strong class="success-text" id="bbrStatus">已启用</strong></div>
+                <div class="system-row"><span class="system-label"><i class="dot blue"></i>操作系统</span><strong id="systemOs">未知</strong></div>
+                <div class="system-row"><span class="system-label"><i class="dot amber"></i>磁盘使用率</span><div class="mini-progress"><span id="diskProgress" style="width:0%"></span></div><strong id="diskPercent">-</strong></div>
+                <div class="system-row"><span class="system-label"><i class="dot purple"></i>内存占用</span><div class="mini-progress purple"><span id="memoryProgress" style="width:0%"></span></div><strong id="memoryPercent">-</strong></div>
+                <div class="system-row"><span class="system-label"><i class="dot green"></i>Certbot 定时器</span><strong class="success-text" id="certbotStatus">运行中</strong></div>
               </div>
             </article>
           </div>
@@ -172,7 +172,7 @@
             <div class="node-table-wrap">
               <table class="node-table">
                 <thead><tr><th>节点</th><th>协议</th><th>公网地址</th><th>状态</th><th>证书</th><th></th></tr></thead>
-                <tbody>
+                <tbody id="overviewNodeRows">
                   <tr><td><div class="node-name"><span class="protocol-symbol sm xhttp">X</span><span><strong>XHTTP-EXAMPLE</strong><small>packet-up</small></span></div></td><td><span class="tag">XHTTP</span></td><td><code>x.example.com:443</code></td><td><span class="status-inline"><i></i>运行中</span></td><td><span class="cert-days">剩余 64 天</span></td><td><div class="row-actions"><button class="icon-button copy-node" data-copy="vless://xhttp-demo" aria-label="复制 URI"><svg class="icon"><use href="#i-copy"/></svg></button><button class="icon-button" aria-label="下载配置"><svg class="icon"><use href="#i-download"/></svg></button></div></td></tr>
                   <tr><td><div class="node-name"><span class="protocol-symbol sm reality">R</span><span><strong>REALITY-EXAMPLE</strong><small>xtls-rprx-vision</small></span></div></td><td><span class="tag">REALITY</span></td><td><code>r.example.com:443</code></td><td><span class="status-inline"><i></i>运行中</span></td><td><span class="cert-days">剩余 64 天</span></td><td><div class="row-actions"><button class="icon-button copy-node" data-copy="vless://reality-demo" aria-label="复制 URI"><svg class="icon"><use href="#i-copy"/></svg></button><button class="icon-button" aria-label="下载配置"><svg class="icon"><use href="#i-download"/></svg></button></div></td></tr>
                   <tr><td><div class="node-name"><span class="protocol-symbol sm anytls">A</span><span><strong>ANYTLS-EXAMPLE</strong><small>AnyTLS over TLS</small></span></div></td><td><span class="tag">AnyTLS</span></td><td><code>a.example.com:443</code></td><td><span class="status-inline"><i></i>运行中</span></td><td><span class="cert-days">剩余 64 天</span></td><td><div class="row-actions"><button class="icon-button copy-node" data-copy="anytls://demo" aria-label="复制 URI"><svg class="icon"><use href="#i-copy"/></svg></button><button class="icon-button" aria-label="下载配置"><svg class="icon"><use href="#i-download"/></svg></button></div></td></tr>
@@ -229,7 +229,7 @@
                   <label class="field protocol-field" data-field="xhttp"><span>XHTTP 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="x.example.com" placeholder="xhttp.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
                   <label class="field protocol-field" data-field="reality"><span>REALITY 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="r.example.com" placeholder="reality.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
                   <label class="field protocol-field" data-field="anytls"><span>AnyTLS 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="a.example.com" placeholder="anytls.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
-                  <label class="field"><span>Let's Encrypt 邮箱 <em>建议填写</em></span><div class="input-wrap"><svg class="icon"><use href="#i-cert"/></svg><input type="email" value="admin@example.com" placeholder="you@example.com" spellcheck="false"></div><small class="field-hint">用于证书到期通知，不会公开显示</small></label>
+                  <label class="field"><span>Let's Encrypt 邮箱 <em>建议填写</em></span><div class="input-wrap"><svg class="icon"><use href="#i-cert"/></svg><input id="deployEmail" type="email" value="admin@example.com" placeholder="you@example.com" spellcheck="false"></div><small class="field-hint">用于证书到期通知，不会公开显示</small></label>
                 </div>
                 <div class="form-divider"></div>
                 <div class="toggle-row"><div><strong>XHTTP VLESS Encryption</strong><p>启用 ML-KEM-768 抗量子身份认证，仅支持新版 Xray/mihomo 客户端。</p></div><label class="switch"><input type="checkbox" id="vlessEncryption" checked><span></span></label></div>
@@ -259,7 +259,7 @@
             <div><p class="eyebrow">NODE INVENTORY</p><h1>节点管理</h1><p class="page-subtitle">查看运行状态、复制客户端 URI，或下载对应客户端配置。</p></div>
             <div class="page-actions"><button class="button secondary" id="toggleSecrets"><svg class="icon"><use href="#i-eye"/></svg>显示凭据</button><button class="button primary" data-nav="deploy"><svg class="icon"><use href="#i-rocket"/></svg>添加节点</button></div>
           </div>
-          <div class="node-inventory-grid">
+          <div class="node-inventory-grid" id="nodeInventoryGrid">
             <article class="node-detail-card"><div class="node-detail-head"><span class="protocol-symbol xhttp">X</span><div><span class="tag">XHTTP</span><h2>XHTTP-EXAMPLE</h2></div><span class="status-pill success"><i></i>运行中</span></div><div class="node-detail-body"><div><small>域名</small><strong>x.example.com</strong></div><div><small>公网端口</small><strong>443</strong></div><div><small>内部端口</small><strong>127.0.0.1:10880</strong></div><div><small>UUID</small><strong class="secret" data-secret="7f6d92c0-5db4-4d20-9c26-2f4ecab9a112">••••••••••••••••</strong></div><div><small>路径</small><strong>/7c91dd58d8f8/</strong></div><div><small>证书</small><strong class="success-text">剩余 64 天</strong></div></div><div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="vless://xhttp-demo"><svg class="icon"><use href="#i-copy"/></svg>复制 URI</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div></article>
             <article class="node-detail-card"><div class="node-detail-head"><span class="protocol-symbol reality">R</span><div><span class="tag">REALITY</span><h2>REALITY-EXAMPLE</h2></div><span class="status-pill success"><i></i>运行中</span></div><div class="node-detail-body"><div><small>域名</small><strong>r.example.com</strong></div><div><small>公网端口</small><strong>443</strong></div><div><small>内部端口</small><strong>127.0.0.1:8444</strong></div><div><small>UUID</small><strong class="secret" data-secret="a8c13b56-8e02-47c1-bda3-efc178b39b71">••••••••••••••••</strong></div><div><small>Flow</small><strong>xtls-rprx-vision</strong></div><div><small>Short ID</small><strong>a7e9210c</strong></div></div><div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="vless://reality-demo"><svg class="icon"><use href="#i-copy"/></svg>复制 URI</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div></article>
             <article class="node-detail-card"><div class="node-detail-head"><span class="protocol-symbol anytls">A</span><div><span class="tag">AnyTLS</span><h2>ANYTLS-EXAMPLE</h2></div><span class="status-pill success"><i></i>运行中</span></div><div class="node-detail-body"><div><small>域名</small><strong>a.example.com</strong></div><div><small>公网端口</small><strong>443</strong></div><div><small>内部端口</small><strong>127.0.0.1:8445</strong></div><div><small>密码</small><strong class="secret" data-secret="a9f8c17e-4b2d-4a4c-9d62-6b9fc8a91d10">••••••••••••••••</strong></div><div><small>ALPN</small><strong>h2, http/1.1</strong></div><div><small>证书</small><strong class="success-text">剩余 64 天</strong></div></div><div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="anytls://demo"><svg class="icon"><use href="#i-copy"/></svg>复制 URI</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div></article>
@@ -303,11 +303,12 @@ anytls://example-password@a.example.com:443?security=tls&amp;sni=a.example.com&a
         </section>
 
         <section class="view" data-view="settings">
-          <div class="page-head"><div><p class="eyebrow">SYSTEM SETTINGS</p><h1>系统设置</h1><p class="page-subtitle">调整网络参数、证书策略和面板偏好。</p></div></div>
+          <div class="page-head"><div><p class="eyebrow">SYSTEM SETTINGS</p><h1>系统设置</h1><p class="page-subtitle">调整网络参数、证书策略和面板偏好。</p></div><div class="page-actions"><button class="button secondary" id="logoutButton"><svg class="icon"><use href="#i-lock"/></svg>退出登录</button></div></div>
           <div class="settings-grid">
-            <article class="card settings-card"><div class="settings-head"><span class="service-icon cert"><svg class="icon"><use href="#i-activity"/></svg></span><div><h2>BBR 加速</h2><p>使用 BBR 拥塞控制与 fq 队列。</p></div><label class="switch"><input type="checkbox" checked><span></span></label></div><div class="settings-row"><span>当前算法</span><strong>bbr</strong></div><div class="settings-row"><span>默认队列</span><strong>fq</strong></div></article>
+            <article class="card settings-card"><div class="settings-head"><span class="service-icon cert"><svg class="icon"><use href="#i-activity"/></svg></span><div><h2>BBR 加速</h2><p>使用 BBR 拥塞控制与 fq 队列。</p></div><button class="button secondary small" id="enableBbrButton">立即启用</button></div><div class="settings-row"><span>当前算法</span><strong id="settingsBbrStatus">bbr</strong></div><div class="settings-row"><span>默认队列</span><strong>fq</strong></div></article>
             <article class="card settings-card"><div class="settings-head"><span class="service-icon cert"><svg class="icon"><use href="#i-cert"/></svg></span><div><h2>证书策略</h2><p>到期前自动续期并重启相关服务。</p></div></div><div class="settings-row"><span>续期检查</span><strong>每天 02:00</strong></div><div class="settings-row"><span>最小有效天数</span><strong>7 天</strong></div></article>
-            <article class="card settings-card"><div class="settings-head"><span class="service-icon nginx"><svg class="icon"><use href="#i-lock"/></svg></span><div><h2>面板安全</h2><p>限制管理面板访问并保护危险操作。</p></div></div><div class="settings-row"><span>访问模式</span><strong>SSH 隧道</strong></div><div class="settings-row"><span>危险操作确认</span><strong class="success-text">已启用</strong></div></article>
+            <article class="card settings-card"><div class="settings-head"><span class="service-icon nginx"><svg class="icon"><use href="#i-lock"/></svg></span><div><h2>面板安全</h2><p>限制管理面板访问并保护危险操作。</p></div></div><div class="settings-row"><span>访问模式</span><strong id="panelAccessMode">-</strong></div><div class="settings-row"><span>危险操作确认</span><strong class="success-text">已启用</strong></div></article>
+            <article class="card settings-card danger-card"><div class="settings-head"><span class="service-icon danger"><svg class="icon"><use href="#i-warning"/></svg></span><div><h2>危险操作</h2><p>卸载全部代理协议，不影响 Web 管理面板。</p></div></div><div class="settings-row"><span>代理节点</span><strong>全部移除</strong></div><button class="button danger full" id="uninstallAllButton">卸载全部节点</button></article>
           </div>
         </section>
       </main>
@@ -329,6 +330,33 @@ anytls://example-password@a.example.com:443?security=tls&amp;sni=a.example.com&a
       </div>
       <div class="task-log" id="taskLog"></div>
       <div class="task-modal-foot"><button class="button secondary" id="taskCloseButton">后台运行</button><button class="button primary" id="taskDoneButton" disabled>完成</button></div>
+    </div>
+  </div>
+
+  <div class="login-screen" id="loginScreen" aria-hidden="true">
+    <div class="login-visual">
+      <a class="brand login-brand" href="#" aria-label="kp Control">
+        <span class="brand-mark">kp</span>
+        <span class="brand-copy"><strong>kp Control</strong><small>Proxy stack</small></span>
+      </a>
+      <div class="login-message">
+        <p class="eyebrow">SERVER CONTROL PLANE</p>
+        <h1>一处管理<br>全部代理节点</h1>
+        <p>安装、修复、证书、BBR 与客户端配置，集中在一个安全的服务器面板中。</p>
+      </div>
+      <div class="login-status"><span></span>kp-web 正在运行</div>
+    </div>
+    <div class="login-panel">
+      <form class="login-card" id="loginForm">
+        <p class="eyebrow">ADMIN SIGN IN</p>
+        <h2>登录管理面板</h2>
+        <p class="login-subtitle">使用安装面板时设置或生成的管理员账号。</p>
+        <label class="login-field"><span>管理员账号</span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input id="loginUsername" type="text" autocomplete="username" placeholder="kp-xxxxxxxx" required></div></label>
+        <label class="login-field"><span>管理员密码</span><div class="input-wrap"><svg class="icon"><use href="#i-lock"/></svg><input id="loginPassword" type="password" autocomplete="current-password" placeholder="输入管理员密码" required></div></label>
+        <p class="login-error" id="loginError" role="alert"></p>
+        <button class="button primary full login-submit" type="submit" id="loginSubmit">登录面板</button>
+        <p class="login-note"><svg class="icon"><use href="#i-shield"/></svg>登录失败会触发限速保护</p>
+      </form>
     </div>
   </div>
 

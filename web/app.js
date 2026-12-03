@@ -80,6 +80,12 @@ let deployTimers = [];
 let toastTimer;
 let currentExport = "list";
 let secretsVisible = false;
+let demoMode = false;
+let csrfToken = "";
+let currentJobId = "";
+let currentJobSuccess = false;
+let currentJobOffset = 0;
+let jobPollTimer = null;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -89,6 +95,192 @@ function showToast(message) {
   $("#toast").classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $("#toast").classList.remove("show"), 2400);
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+async function apiRequest(path, options = {}) {
+  const request = { credentials: "same-origin", ...options };
+  request.headers = { Accept: "application/json", ...(options.headers || {}) };
+  if (request.body && typeof request.body !== "string") {
+    request.headers["Content-Type"] = "application/json";
+    request.body = JSON.stringify(request.body);
+  }
+  if (csrfToken && (request.method || "GET").toUpperCase() !== "GET") {
+    request.headers["X-CSRF-Token"] = csrfToken;
+  }
+  const response = await fetch(path, request);
+  let payload = {};
+  try {
+    payload = await response.json();
+  } catch {
+    payload = {};
+  }
+  if (response.status === 401 && path !== "/api/login") {
+    showLogin();
+  }
+  if (!response.ok) {
+    throw new Error(payload.error || `请求失败（HTTP ${response.status}）`);
+  }
+  return payload;
+}
+
+function showLogin(message = "") {
+  $("#loginScreen").classList.add("open");
+  $("#loginScreen").setAttribute("aria-hidden", "false");
+  $("#loginError").textContent = message;
+  setTimeout(() => $("#loginUsername").focus(), 80);
+}
+
+function hideLogin() {
+  $("#loginScreen").classList.remove("open");
+  $("#loginScreen").setAttribute("aria-hidden", "true");
+  $("#loginError").textContent = "";
+}
+
+function serviceLabel(id, state) {
+  const element = $(`#${id}`);
+  if (!element) return;
+  const active = state === "active";
+  element.className = `status-pill ${active ? "success" : "neutral"}`;
+  element.innerHTML = `<i></i>${active ? "运行中" : state === "failed" ? "异常" : "未运行"}`;
+}
+
+function formatCertificateDays(value) {
+  if (!value) return "未部署";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "未知";
+  const days = Math.max(0, Math.ceil((date.getTime() - Date.now()) / 86400000));
+  return `${days} 天`;
+}
+
+function renderNodes(nodes) {
+  const rows = $("#overviewNodeRows");
+  if (!rows) return;
+  if (!nodes.length) {
+    rows.innerHTML = '<tr><td colspan="6"><div class="empty-state">尚未部署节点。前往“部署节点”创建第一个节点。</div></td></tr>';
+  } else {
+    rows.innerHTML = nodes.map((node) => {
+      const protocol = escapeHtml(node.protocol);
+      const uri = escapeHtml(node.uri || "");
+      const active = node.status === "running";
+      return `
+        <tr>
+          <td><div class="node-name"><span class="protocol-symbol sm ${protocol}">${protocol.slice(0, 1).toUpperCase()}</span><span><strong>${escapeHtml(node.name)}</strong><small>${escapeHtml(node.flow || node.path || node.protocol)}</small></span></div></td>
+          <td><span class="tag">${protocol.toUpperCase()}</span></td>
+          <td><code>${escapeHtml(node.domain)}:${node.port || 443}</code></td>
+          <td><span class="status-inline" style="color:${active ? "#158d77" : "#9a7a35"}"><i></i>${active ? "运行中" : "已停止"}</span></td>
+          <td><span class="cert-days">${escapeHtml(formatCertificateDays(node.cert_expires))}</span></td>
+          <td><div class="row-actions"><button class="icon-button copy-node" data-copy="${uri}" aria-label="复制 URI"><svg class="icon"><use href="#i-copy"/></svg></button><button class="icon-button" aria-label="下载配置"><svg class="icon"><use href="#i-download"/></svg></button></div></td>
+        </tr>`;
+    }).join("");
+  }
+
+  const inventory = $("#nodeInventoryGrid");
+  if (!inventory) return;
+  if (!nodes.length) {
+    inventory.innerHTML = '<div class="empty-state">尚未部署节点</div>';
+    return;
+  }
+  inventory.innerHTML = nodes.map((node) => {
+    const protocol = escapeHtml(node.protocol);
+    const credential = escapeHtml(node.credential || "");
+    const uri = escapeHtml(node.uri || "");
+    const active = node.status === "running";
+    const details = [
+      ["域名", node.domain],
+      ["公网端口", node.port || 443],
+      ["内部端口", node.internal_port ? `127.0.0.1:${node.internal_port}` : "-"],
+      [node.credential_type === "password" ? "密码" : "UUID", null],
+      [node.flow ? "Flow" : "路径", node.flow || node.path || "-"],
+      ["证书", formatCertificateDays(node.cert_expires)],
+    ];
+    return `
+      <article class="node-detail-card">
+        <div class="node-detail-head"><span class="protocol-symbol ${protocol}">${protocol.slice(0, 1).toUpperCase()}</span><div><span class="tag">${protocol.toUpperCase()}</span><h2>${escapeHtml(node.name)}</h2></div><span class="status-pill ${active ? "success" : "neutral"}"><i></i>${active ? "运行中" : "已停止"}</span></div>
+        <div class="node-detail-body">${details.map(([label, value]) => `<div><small>${escapeHtml(label)}</small>${value === null ? `<strong class="secret" data-secret="${credential}">••••••••••••••••</strong>` : `<strong>${escapeHtml(value)}</strong>`}</div>`).join("")}</div>
+        <div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="${uri}"><svg class="icon"><use href="#i-copy"/></svg>复制 URI</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div>
+      </article>`;
+  }).join("");
+  if (secretsVisible) {
+    $$(".secret").forEach((item) => { item.textContent = item.dataset.secret; });
+  }
+}
+
+async function loadDashboard() {
+  if (demoMode) return;
+  try {
+    const status = await apiRequest("/api/status");
+    serviceLabel("nginxStatus", status.services?.nginx || "unknown");
+    serviceLabel("xrayStatus", status.services?.xray || "unknown");
+    serviceLabel("singboxStatus", status.services?.singbox || "unknown");
+    const nodes = status.nodes || [];
+    renderNodes(nodes);
+    $("#navNodeCount").textContent = String(nodes.length);
+    const serviceValues = [status.services?.nginx, status.services?.xray, status.services?.singbox];
+    const activeServices = serviceValues.filter((value) => value === "active").length;
+    $("#serviceHealthCount").textContent = `${activeServices} / 3`;
+    $("#serviceHealthBar").style.width = `${Math.round((activeServices / 3) * 100)}%`;
+    $("#serviceHealthText").textContent = activeServices === 3 ? "所有核心服务运行正常" : "存在未运行的核心服务";
+    $("#certbotStatus").textContent = status.services?.certbot === "active" ? "运行中" : "未运行";
+    $("#certbotStatus").classList.toggle("success-text", status.services?.certbot === "active");
+    if (!nodes.length) {
+      $("#overviewTitle").textContent = "等待部署第一个节点";
+      $("#overviewSubtitle").textContent = "面板已就绪。选择协议并提交部署任务即可开始。";
+    } else if (activeServices < 3) {
+      $("#overviewTitle").textContent = "部分服务需要检查";
+      $("#overviewSubtitle").textContent = "节点配置已加载，但至少一个核心服务当前未运行。";
+    } else {
+      $("#overviewTitle").textContent = "代理栈运行正常";
+      $("#overviewSubtitle").textContent = "节点、证书和入口服务均处于预期状态。";
+    }
+    const certificates = nodes.map((node) => node.cert_expires).filter(Boolean);
+    $("#certificateDays").textContent = certificates.length ? formatCertificateDays(certificates[0]) : "未部署";
+    $("#certificateSummary").textContent = `${certificates.length} 张证书 · ${certificates.length ? "状态正常" : "等待部署"}`;
+    $("#bbrStatus").textContent = status.bbr === "bbr" ? "已启用" : status.bbr || "未知";
+    $("#settingsBbrStatus").textContent = status.bbr || "未知";
+    $("#systemOs").textContent = status.system?.os || "未知";
+    const diskPercent = Number(status.system?.disk_percent);
+    const memoryPercent = Number(status.system?.memory_percent);
+    $("#diskPercent").textContent = Number.isFinite(diskPercent) ? `${diskPercent}%` : "-";
+    $("#memoryPercent").textContent = Number.isFinite(memoryPercent) ? `${memoryPercent}%` : "-";
+    $("#diskProgress").style.width = `${Number.isFinite(diskPercent) ? diskPercent : 0}%`;
+    $("#memoryProgress").style.width = `${Number.isFinite(memoryPercent) ? memoryPercent : 0}%`;
+    $("#panelAccessMode").textContent = status.panel?.tls_mode === "nginx" ? "HTTPS" : status.panel?.host === "0.0.0.0" ? "公网 HTTP" : "SSH 隧道";
+  } catch (error) {
+    if (error.message.includes("未登录")) showLogin(error.message);
+  }
+}
+
+async function loadJobs() {
+  if (demoMode) return;
+  try {
+    const result = await apiRequest("/api/jobs");
+    const consoleElement = $("#logConsole");
+    const jobs = result.jobs || [];
+    if (!jobs.length) {
+      consoleElement.innerHTML = '<div class="log-line"><time>--:--:--</time><span class="source system">system</span><p>暂无任务日志</p></div>';
+      return;
+    }
+    const lines = [];
+    for (const job of jobs.slice(0, 5)) {
+      const detail = await apiRequest(`/api/jobs/${job.id}?offset=0`);
+      (detail.logs || []).slice(-12).forEach((line) => {
+        lines.push(`<div class="log-line"><time>${escapeHtml((job.created_at || "").slice(11, 19))}</time><span class="source system">${escapeHtml(job.name)}</span><p>${escapeHtml(line)}</p></div>`);
+      });
+    }
+    consoleElement.innerHTML = lines.join("");
+    consoleElement.scrollTop = consoleElement.scrollHeight;
+  } catch (error) {
+    showToast(error.message);
+  }
 }
 
 function closeSidebar() {
@@ -166,7 +358,7 @@ function taskTimestamp() {
 
 function appendTaskLog(message, done = false) {
   const line = document.createElement("p");
-  line.innerHTML = `<span style="color:#64768c">[${taskTimestamp()}]</span> ${done ? '<span class="ok">✓</span> ' : ""}${message}`;
+  line.textContent = `[${taskTimestamp()}] ${done ? "✓ " : ""}${message}`;
   $("#taskLog").appendChild(line);
   $("#taskLog").scrollTop = $("#taskLog").scrollHeight;
 }
@@ -188,24 +380,115 @@ function setTaskStep(index, state) {
   });
 }
 
-function startDeployment() {
-  if (!selectedProtocols.size) {
-    showToast("请至少选择一种协议");
-    return;
-  }
-
-  clearDeployTimers();
-  const protocols = [...selectedProtocols].map((item) => item.toUpperCase()).join(" + ");
-  $("#taskTitle").textContent = `正在部署 ${selectedProtocols.size} 个节点`;
-  $("#taskSubtitle").textContent = `协议：${protocols}。页面可关闭，模拟任务会在后台继续。`;
+function openTaskModal(title, subtitle) {
+  clearInterval(jobPollTimer);
+  currentJobOffset = 0;
+  currentJobSuccess = false;
+  $("#taskTitle").textContent = title;
+  $("#taskSubtitle").textContent = subtitle;
   $("#taskProgressBar").style.width = "4%";
   $("#taskLog").innerHTML = "";
   $("#taskDoneButton").disabled = true;
   $("#taskDoneButton").textContent = "完成";
+  $("#taskStatusIcon").innerHTML = '<svg class="icon"><use href="#i-rocket"/></svg>';
   setTaskStep(0, "active");
   $("#deployModal").classList.add("open");
   $("#deployModal").setAttribute("aria-hidden", "false");
-  appendTaskLog("开始部署任务，正在验证 Debian 环境与网络配置");
+}
+
+function jobProgressStep(progress) {
+  if (progress >= 100) return 5;
+  if (progress >= 80) return 4;
+  if (progress >= 60) return 3;
+  if (progress >= 35) return 2;
+  if (progress >= 15) return 1;
+  return 0;
+}
+
+async function pollJob(jobId) {
+  try {
+    const job = await apiRequest(`/api/jobs/${jobId}?offset=${currentJobOffset}`);
+    (job.logs || []).forEach((line) => appendTaskLog(line));
+    currentJobOffset = job.next_offset || currentJobOffset;
+    const progress = Math.max(4, Number(job.progress || 0));
+    $("#taskProgressBar").style.width = `${progress}%`;
+    const step = jobProgressStep(progress);
+    setTaskStep(Math.min(step, 4), job.status === "success" ? "complete" : "active");
+    if (job.status === "success" || job.status === "failed") {
+      clearInterval(jobPollTimer);
+      jobPollTimer = null;
+      currentJobSuccess = job.status === "success";
+      $("#taskStatusIcon").innerHTML = currentJobSuccess
+        ? '<svg class="icon"><use href="#i-check"/></svg>'
+        : '<svg class="icon"><use href="#i-warning"/></svg>';
+      $("#taskTitle").textContent = currentJobSuccess ? "任务已完成" : "任务执行失败";
+      $("#taskSubtitle").textContent = job.conclusion || (currentJobSuccess ? "操作已完成。" : "请查看下方日志。") ;
+      $("#taskDoneButton").disabled = false;
+      $("#taskDoneButton").textContent = currentJobSuccess ? "查看结果" : "关闭";
+      if (currentJobSuccess) {
+        showToast("任务执行成功");
+        loadDashboard();
+      } else {
+        showToast("任务执行失败，请查看日志");
+      }
+    }
+  } catch (error) {
+    clearInterval(jobPollTimer);
+    jobPollTimer = null;
+    appendTaskLog(`无法获取任务状态：${error.message}`);
+    $("#taskDoneButton").disabled = false;
+    $("#taskDoneButton").textContent = "关闭";
+  }
+}
+
+function monitorJob(jobId) {
+  currentJobId = jobId;
+  currentJobOffset = 0;
+  clearInterval(jobPollTimer);
+  pollJob(jobId);
+  jobPollTimer = setInterval(() => pollJob(jobId), 1200);
+}
+
+async function startDeployment() {
+  if (!selectedProtocols.size) {
+    showToast("请至少选择一种协议");
+    return;
+  }
+  const protocols = [...selectedProtocols].map((item) => item.toUpperCase()).join(" + ");
+
+  if (!demoMode) {
+    const domains = {};
+    for (const protocol of selectedProtocols) {
+      const field = $(`.protocol-field[data-field="${protocol}"] input`);
+      domains[protocol] = field ? field.value.trim() : "";
+    }
+    openTaskModal(`正在部署 ${selectedProtocols.size} 个节点`, `协议：${protocols}。任务已提交到服务器。`);
+    appendTaskLog("正在提交部署任务");
+    try {
+      const result = await apiRequest("/api/deploy", {
+        method: "POST",
+        body: {
+          protocols: [...selectedProtocols],
+          domains,
+          email: $("#deployEmail") ? $("#deployEmail").value.trim() : "",
+          vless_encryption: $("#vlessEncryption").checked ? "1" : "0",
+          vless_auth: "mlkem",
+        },
+      });
+      appendTaskLog(`任务已创建：${result.job_id}`);
+      monitorJob(result.job_id);
+    } catch (error) {
+      appendTaskLog(`部署请求失败：${error.message}`);
+      $("#taskTitle").textContent = "部署请求失败";
+      $("#taskDoneButton").disabled = false;
+      $("#taskDoneButton").textContent = "关闭";
+    }
+    return;
+  }
+
+  clearDeployTimers();
+  openTaskModal(`正在部署 ${selectedProtocols.size} 个节点`, `协议：${protocols}。当前为静态演示模式。`);
+  appendTaskLog("开始演示部署任务，正在验证 Debian 环境与网络配置");
 
   const milestones = [
     { delay: 1400, step: 1, progress: 20, message: "环境检查通过，开始安装系统依赖" },
@@ -238,12 +521,27 @@ function closeDeployModal() {
   $("#deployModal").setAttribute("aria-hidden", "true");
 }
 
-function updateExportPreview(format) {
+async function updateExportPreview(format) {
   currentExport = format;
   const data = exportData[format];
   $("#exportPreviewTitle").textContent = data.title;
-  $("#exportPreview code").textContent = data.content;
   $$(".export-card").forEach((card) => card.classList.toggle("active", card.dataset.export === format));
+  if (demoMode) {
+    $("#exportPreview code").textContent = data.content;
+    return;
+  }
+  $("#exportPreview code").textContent = "正在从服务器生成配置...";
+  try {
+    const result = await apiRequest("/api/export", {
+      method: "POST",
+      body: { format },
+    });
+    data.content = result.content || "";
+    data.filename = result.filename || data.filename;
+    $("#exportPreview code").textContent = data.content;
+  } catch (error) {
+    $("#exportPreview code").textContent = `导出失败：${error.message}`;
+  }
 }
 
 function downloadExport() {
@@ -271,6 +569,11 @@ function toggleSecrets() {
 }
 
 function refreshLogs() {
+  if (!demoMode) {
+    loadJobs();
+    showToast("日志已刷新");
+    return;
+  }
   const consoleElement = $("#logConsole");
   const messages = [
     ["system", "doctor", "Periodic health check started"],
@@ -311,10 +614,6 @@ $$(".protocol-select").forEach((button) => {
   });
 });
 
-$$(".copy-node").forEach((button) => {
-  button.addEventListener("click", () => copyText(button.dataset.copy));
-});
-
 $$(".export-card").forEach((button) => {
   button.addEventListener("click", () => updateExportPreview(button.dataset.export));
 });
@@ -323,8 +622,9 @@ $("#startDeploy").addEventListener("click", startDeployment);
 $("#closeDeployModal").addEventListener("click", closeDeployModal);
 $("#taskCloseButton").addEventListener("click", closeDeployModal);
 $("#taskDoneButton").addEventListener("click", () => {
+  const success = currentJobSuccess;
   closeDeployModal();
-  navigate("nodes");
+  if (success) navigate("nodes");
 });
 $("#deployModal").addEventListener("click", (event) => {
   if (event.target === $("#deployModal")) closeDeployModal();
@@ -337,8 +637,57 @@ $("#clearLogs").addEventListener("click", () => {
   $("#logConsole").innerHTML = "";
   showToast("日志视图已清空");
 });
-$("#runDoctor").addEventListener("click", () => {
-  showToast("诊断已启动：Nginx、Xray、sing-box 检查中");
+$("#runDoctor").addEventListener("click", async () => {
+  if (demoMode) {
+    showToast("演示模式：诊断已启动");
+    return;
+  }
+  openTaskModal("正在运行健康检查", "检查 Nginx、Xray、sing-box、证书与端口状态。");
+  try {
+    const result = await apiRequest("/api/doctor", { method: "POST", body: {} });
+    monitorJob(result.job_id);
+  } catch (error) {
+    appendTaskLog(`诊断请求失败：${error.message}`);
+    $("#taskDoneButton").disabled = false;
+    $("#taskDoneButton").textContent = "关闭";
+  }
+});
+
+$("#enableBbrButton").addEventListener("click", async () => {
+  if (demoMode) {
+    showToast("演示模式：BBR 已启用");
+    return;
+  }
+  openTaskModal("正在开启 BBR", "将启用 bbr 拥塞控制与 fq 队列并写入系统配置。");
+  try {
+    const result = await apiRequest("/api/bbr/enable", { method: "POST", body: {} });
+    monitorJob(result.job_id);
+  } catch (error) {
+    appendTaskLog(`BBR 请求失败：${error.message}`);
+    $("#taskDoneButton").disabled = false;
+    $("#taskDoneButton").textContent = "关闭";
+  }
+});
+
+$("#uninstallAllButton").addEventListener("click", async () => {
+  if (demoMode) {
+    showToast("演示模式：未执行卸载");
+    return;
+  }
+  const confirmed = window.confirm("确认卸载全部代理节点？证书和静态站默认保留。Web 管理面板不会受到影响。");
+  if (!confirmed) return;
+  openTaskModal("正在卸载全部节点", "该操作会停止代理服务并删除节点配置。");
+  try {
+    const result = await apiRequest("/api/uninstall", {
+      method: "POST",
+      body: { target: "all" },
+    });
+    monitorJob(result.job_id);
+  } catch (error) {
+    appendTaskLog(`卸载请求失败：${error.message}`);
+    $("#taskDoneButton").disabled = false;
+    $("#taskDoneButton").textContent = "关闭";
+  }
 });
 $("#securityDetails").addEventListener("click", () => {
   showToast("安全策略：独立用户、0600 凭据、服务沙箱均已启用");
@@ -350,6 +699,52 @@ $("#mobileMenu").addEventListener("click", () => {
 $("#sidebarClose").addEventListener("click", closeSidebar);
 $("#sidebarBackdrop").addEventListener("click", closeSidebar);
 
+document.addEventListener("click", (event) => {
+  const button = event.target.closest(".copy-node");
+  if (button) copyText(button.dataset.copy || "");
+});
+
+$("#loginForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = $("#loginSubmit");
+  submit.disabled = true;
+  $("#loginError").textContent = "";
+  try {
+    const response = await fetch("/api/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        username: $("#loginUsername").value.trim(),
+        password: $("#loginPassword").value,
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "登录失败");
+    csrfToken = data.csrf;
+    $("#currentUsername").textContent = data.username || $("#loginUsername").value.trim();
+    $("#loginPassword").value = "";
+    hideLogin();
+    await Promise.all([loadDashboard(), loadJobs(), updateExportPreview("list")]);
+  } catch (error) {
+    $("#loginError").textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+$("#logoutButton").addEventListener("click", async () => {
+  if (!demoMode) {
+    try {
+      await apiRequest("/api/logout", { method: "POST", body: {} });
+    } catch (error) {
+      console.warn(error);
+    }
+  }
+  csrfToken = "";
+  showLogin();
+});
+
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeDeployModal();
@@ -357,7 +752,30 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-updateClock();
-setInterval(updateClock, 1000);
-syncProtocolSelection();
-updateExportPreview("list");
+async function initializeApp() {
+  updateClock();
+  setInterval(updateClock, 1000);
+  syncProtocolSelection();
+  try {
+    const response = await fetch("/api/session", { credentials: "same-origin", headers: { Accept: "application/json" } });
+    if (response.status === 404) {
+      demoMode = true;
+      hideLogin();
+      updateExportPreview("list");
+      return;
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      showLogin();
+      return;
+    }
+    csrfToken = data.csrf;
+    $("#currentUsername").textContent = data.username || "admin";
+    hideLogin();
+    await Promise.all([loadDashboard(), loadJobs(), updateExportPreview("list")]);
+  } catch {
+    showLogin("无法连接 kp-web 服务");
+  }
+}
+
+initializeApp();

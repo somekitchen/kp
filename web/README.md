@@ -1,14 +1,14 @@
-# kp Control UI Prototype
+# kp Control Web Panel
 
-This directory contains the first interactive UI prototype for kp. It is a static front end and does not execute any privileged or server-side operation.
+This directory contains the kp Web management panel and its minimal Python standard-library backend.
 
 ## Preview
 
 ```bash
-python3 -m http.server 4173 --bind 127.0.0.1 -d web
+sudo kl install web
 ```
 
-Open `http://127.0.0.1:4173`.
+Open `http://127.0.0.1:8787` or use the SSH tunnel printed by the installer.
 
 ## Included Views
 
@@ -19,10 +19,10 @@ Open `http://127.0.0.1:4173`.
 - Runtime log console.
 - Basic system settings.
 
-## Backend Integration Notes
+## MVP Backend Safety
 
 - Keep the web process unprivileged and bind it to loopback by default.
-- Use a root-owned helper with a strict action allowlist for deployment, repair, BBR, and uninstall operations.
+- The current MVP runs as root because it invokes the privileged kp deployment scripts. A future version should split a root-owned helper from the web process.
 - Run long operations as background jobs with persisted state and streamed logs.
 - Never expose arbitrary shell command execution through an HTTP endpoint.
 - Require authentication, CSRF protection, rate limiting, and confirmation for destructive actions.

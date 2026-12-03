@@ -65,20 +65,32 @@ fi
 
 for file in \
   scripts/deploy-nginx-proxy-stack.sh \
+  scripts/install-web-panel.sh \
   scripts/kl.sh \
   scripts/lib/common.sh \
   scripts/lib/static-site.sh \
+  scripts/uninstall-web-panel.sh \
   scripts/uninstall-nginx-xhttp-reality.sh \
+  web/app.js \
+  web/index.html \
+  web/server.py \
+  web/styles.css \
   VERSION; do
   [[ -f "${SOURCE_DIR}/${file}" ]] || die "安装包缺少文件：${file}"
 done
 
-install -d -m 0755 "${INSTALL_DIR}" "${INSTALL_DIR}/scripts/lib" "$(dirname "${BIN_PATH}")"
+install -d -m 0755 "${INSTALL_DIR}" "${INSTALL_DIR}/scripts/lib" "${INSTALL_DIR}/web" "$(dirname "${BIN_PATH}")"
 install -m 0755 "${SOURCE_DIR}/scripts/deploy-nginx-proxy-stack.sh" "${INSTALL_DIR}/scripts/"
+install -m 0755 "${SOURCE_DIR}/scripts/install-web-panel.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/kl.sh" "${INSTALL_DIR}/scripts/"
+install -m 0755 "${SOURCE_DIR}/scripts/uninstall-web-panel.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/uninstall-nginx-xhttp-reality.sh" "${INSTALL_DIR}/scripts/"
 install -m 0644 "${SOURCE_DIR}/scripts/lib/common.sh" "${INSTALL_DIR}/scripts/lib/"
 install -m 0644 "${SOURCE_DIR}/scripts/lib/static-site.sh" "${INSTALL_DIR}/scripts/lib/"
+install -m 0755 "${SOURCE_DIR}/web/server.py" "${INSTALL_DIR}/web/server.py"
+install -m 0644 "${SOURCE_DIR}/web/index.html" "${INSTALL_DIR}/web/index.html"
+install -m 0644 "${SOURCE_DIR}/web/styles.css" "${INSTALL_DIR}/web/styles.css"
+install -m 0644 "${SOURCE_DIR}/web/app.js" "${INSTALL_DIR}/web/app.js"
 install -m 0644 "${SOURCE_DIR}/VERSION" "${INSTALL_DIR}/VERSION"
 
 tmp_wrapper="$(mktemp "$(dirname "${BIN_PATH}")/.kl.XXXXXX")"
