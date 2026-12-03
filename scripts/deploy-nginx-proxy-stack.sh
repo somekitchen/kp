@@ -6,7 +6,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-# 在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY、XHTTP + REALITY 和 AnyTLS。
+# 在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY 和 AnyTLS。
 # 公网 443 由 Nginx stream 按 SNI 分流，本机 Nginx HTTPS 监听 8443。
 # AnyTLS 由 sing-box 在 127.0.0.1:8445 终止 TLS。
 #
@@ -89,9 +89,6 @@ XHTTP_PORT="${XHTTP_PORT:-10880}"
 REALITY_PORT_EXPLICIT=0
 [[ -n "${REALITY_PORT:-}" ]] && REALITY_PORT_EXPLICIT=1
 REALITY_PORT="${REALITY_PORT:-8444}"
-XHTTP_REALITY_PORT_EXPLICIT=0
-[[ -n "${XHTTP_REALITY_PORT:-}" ]] && XHTTP_REALITY_PORT_EXPLICIT=1
-XHTTP_REALITY_PORT="${XHTTP_REALITY_PORT:-8448}"
 ANYTLS_PORT_EXPLICIT=0
 [[ -n "${ANYTLS_PORT:-}" ]] && ANYTLS_PORT_EXPLICIT=1
 ANYTLS_PORT="${ANYTLS_PORT:-8445}"
@@ -103,12 +100,9 @@ FORCE_XRAY_INSTALL="${FORCE_XRAY_INSTALL:-0}"
 SKIP_CERT_DRY_RUN="${SKIP_CERT_DRY_RUN:-0}"
 XHTTP_DOMAIN="${XHTTP_DOMAIN:-}"
 REALITY_DOMAIN="${REALITY_DOMAIN:-}"
-XHTTP_REALITY_DOMAIN="${XHTTP_REALITY_DOMAIN:-}"
 ANYTLS_DOMAIN="${ANYTLS_DOMAIN:-}"
 XHTTP_UUID="${XHTTP_UUID:-}"
 XHTTP_PATH="${XHTTP_PATH:-}"
-XHTTP_REALITY_UUID="${XHTTP_REALITY_UUID:-}"
-XHTTP_REALITY_PATH="${XHTTP_REALITY_PATH:-}"
 XHTTP_VLESS_ENCRYPTION="${XHTTP_VLESS_ENCRYPTION:-}"
 XHTTP_VLESS_AUTH_EXPLICIT=0
 [[ -n "${XHTTP_VLESS_AUTH:-}" ]] && XHTTP_VLESS_AUTH_EXPLICIT=1
@@ -116,13 +110,6 @@ XHTTP_VLESS_AUTH="${XHTTP_VLESS_AUTH:-mlkem}"
 FORCE_XHTTP_KEY_ROTATION="${FORCE_XHTTP_KEY_ROTATION:-0}"
 XHTTP_ENCRYPTION="${XHTTP_ENCRYPTION:-}"
 XHTTP_DECRYPTION="${XHTTP_DECRYPTION:-}"
-XHTTP_REALITY_VLESS_ENCRYPTION="${XHTTP_REALITY_VLESS_ENCRYPTION:-}"
-XHTTP_REALITY_VLESS_AUTH_EXPLICIT=0
-[[ -n "${XHTTP_REALITY_VLESS_AUTH:-}" ]] && XHTTP_REALITY_VLESS_AUTH_EXPLICIT=1
-XHTTP_REALITY_VLESS_AUTH="${XHTTP_REALITY_VLESS_AUTH:-mlkem}"
-FORCE_XHTTP_REALITY_KEY_ROTATION="${FORCE_XHTTP_REALITY_KEY_ROTATION:-0}"
-XHTTP_REALITY_ENCRYPTION="${XHTTP_REALITY_ENCRYPTION:-}"
-XHTTP_REALITY_DECRYPTION="${XHTTP_REALITY_DECRYPTION:-}"
 ANYTLS_PASSWORD="${ANYTLS_PASSWORD:-}"
 XRAY_VERSION="${XRAY_VERSION:-v26.11.9}"
 SING_BOX_VERSION="${SING_BOX_VERSION:-v1.14.6}"
@@ -174,8 +161,8 @@ fi
 
 usage() {
   cat <<'USAGE'
-在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY、XHTTP + REALITY 和 AnyTLS。
-各节点使用不同域名和独立证书，并通过 Nginx stream 按 SNI 共用公网 443。
+在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY 和 AnyTLS。
+三种协议使用不同域名和独立证书，并通过 Nginx stream 按 SNI 共用公网 443。
 AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落。
 
 交互安装：
@@ -185,7 +172,6 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   sudo bash deploy-nginx-proxy-stack.sh install --mode all \
     --xhttp-domain x.http.example.com \
     --reality-domain r.example.com \
-    --xhttp-reality-domain xr.example.com \
     --anytls-domain a.example.com \
     --email you@example.com
 
@@ -194,9 +180,6 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
 
   sudo bash deploy-nginx-proxy-stack.sh install --mode reality \
     --reality-domain r.example.com
-
-  sudo bash deploy-nginx-proxy-stack.sh install --mode xhttp-reality \
-    --xhttp-reality-domain xr.example.com
 
   sudo bash deploy-nginx-proxy-stack.sh install --mode anytls \
     --anytls-domain a.example.com
@@ -232,30 +215,20 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
 参数：
   --format clash|surge|uri|json|list
   --output FILE|-（- 表示输出到终端）
-  --mode all|xhttp|reality|xhttp-reality|anytls
+  --mode all|xhttp|reality|anytls
   --xhttp-domain DOMAIN
   --reality-domain DOMAIN
-  --xhttp-reality-domain DOMAIN
   --anytls-domain DOMAIN
   --email EMAIL
   --xhttp-uuid UUID
   --xhttp-path PATH
   --xhttp-port PORT
-  --xhttp-reality-uuid UUID
-  --xhttp-reality-path PATH
-  --xhttp-reality-port PORT
  --xhttp-vless-encryption 0|1
   为 XHTTP 节点开启 VLESS Encryption，默认 0（关闭）
  --xhttp-vless-auth mlkem|x25519
   VLESS Encryption 的身份认证方式，默认 mlkem（抗量子）
   --rotate-xhttp-key
   显式轮换已有 XHTTP 节点的 VLESS Encryption 密钥
-  --xhttp-reality-vless-encryption 0|1
-  为 XHTTP + REALITY 节点开启 VLESS Encryption，默认 0（关闭）
-  --xhttp-reality-vless-auth mlkem|x25519
-  XHTTP + REALITY 的 VLESS Encryption 认证方式，默认 mlkem
-  --rotate-xhttp-reality-key
-  显式轮换已有 XHTTP + REALITY 节点的 VLESS Encryption 密钥
   --reality-port PORT
   --anytls-port PORT
   --https-port PORT
@@ -291,10 +264,6 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   STATIC_SITE_SOURCE_ROOT=/srv/proxy-sites
   STATIC_SITE_SEED=（可选，固定静态站随机种子；默认每次重建自动随机）
   ANYTLS_PASSWORD
-  XHTTP_REALITY_DOMAIN
-  XHTTP_REALITY_UUID
-  XHTTP_REALITY_PATH
-  XHTTP_REALITY_PORT=8448
   REALITY_MIN_CLIENT_VER=1.8.2
   NGINX_HTTPS_FALLBACK_PORT=8446
   ANYTLS_RELAY_PORT=8447
@@ -308,11 +277,7 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   XHTTP_VLESS_ENCRYPTION=0|1（留空时交互安装会询问）
   XHTTP_VLESS_AUTH=mlkem|x25519
   XHTTP_ENCRYPTION=enc XHTTP_DECRYPTION=dec
-  （手工指定 XHTTP VLESS Encryption 参数，需成对提供；留空则由 xray vlessenc 生成）
-  XHTTP_REALITY_VLESS_ENCRYPTION=0|1
-  XHTTP_REALITY_VLESS_AUTH=mlkem|x25519
-  XHTTP_REALITY_ENCRYPTION=enc XHTTP_REALITY_DECRYPTION=dec
-  （手工指定 XHTTP + REALITY VLESS Encryption 参数，需成对提供）
+  （手工指定 VLESS Encryption 参数，需成对提供；留空则由 xray vlessenc 生成）
 
 再次执行 install 可补齐尚未安装的协议。已有节点的 UUID、路径、REALITY
 密钥、AnyTLS 密码、证书和静态站会复用。默认只检查和处理本次 --mode 对应
@@ -385,10 +350,9 @@ validate_port() {
 state_port_or_default() {
   local protocol="$1"
   local default_port="$2"
-  local state_port="" state_key
+  local state_port=""
   if state_has_node "${protocol}"; then
-    state_key="$(state_protocol_key "${protocol}")"
-    state_port="$(jq -r --arg protocol "${state_key}" '.[$protocol].port // empty' "${STATE_FILE}")"
+    state_port="$(jq -r --arg protocol "${protocol}" '.[$protocol].port // empty' "${STATE_FILE}")"
     [[ -n "${state_port}" ]] && printf '%s' "${state_port}" || printf '%s' "${default_port}"
   else
     printf '%s' "${default_port}"
@@ -402,7 +366,7 @@ install_uses_protocol() {
 }
 
 install_uses_https_fallback() {
-  install_uses_protocol xhttp || install_uses_protocol reality || install_uses_protocol xhttp-reality
+  install_uses_protocol xhttp || install_uses_protocol reality
 }
 
 install_uses_anytls_relay() {
@@ -451,9 +415,6 @@ validate_ports() {
   fi
   if install_uses_protocol reality; then
     port_specs+=("REALITY:$(state_port_or_default reality "${REALITY_PORT}")")
-  fi
-  if install_uses_protocol xhttp-reality; then
-    port_specs+=("XHTTP-REALITY:$(state_port_or_default xhttp-reality "${XHTTP_REALITY_PORT}")")
   fi
   if install_uses_protocol anytls; then
     port_specs+=("AnyTLS:$(state_port_or_default anytls "${ANYTLS_PORT}")")
@@ -528,25 +489,6 @@ validate_flags() {
     [[ "${XHTTP_ENCRYPTION}" =~ ^mlkem768x25519plus\. ]] \
       || die "XHTTP_ENCRYPTION 必须是 mlkem768x25519plus 开头的客户端参数。"
   fi
-  [[ -z "${XHTTP_REALITY_VLESS_ENCRYPTION}" || "${XHTTP_REALITY_VLESS_ENCRYPTION}" == "0" || "${XHTTP_REALITY_VLESS_ENCRYPTION}" == "1" ]] \
-    || die "XHTTP_REALITY_VLESS_ENCRYPTION 只能是 0 或 1。"
-  [[ "${XHTTP_REALITY_VLESS_AUTH}" == "mlkem" || "${XHTTP_REALITY_VLESS_AUTH}" == "x25519" ]] \
-    || die "XHTTP_REALITY_VLESS_AUTH 只能是 mlkem 或 x25519。"
-  if [[ -n "${XHTTP_REALITY_ENCRYPTION}" || -n "${XHTTP_REALITY_DECRYPTION}" ]]; then
-    if [[ -z "${XHTTP_REALITY_ENCRYPTION}" || -z "${XHTTP_REALITY_DECRYPTION}" ]]; then
-      die "XHTTP_REALITY_ENCRYPTION 与 XHTTP_REALITY_DECRYPTION 必须成对提供。"
-    fi
-    [[ "${XHTTP_REALITY_VLESS_ENCRYPTION}" == "1" ]] \
-      || die "提供 XHTTP_REALITY_ENCRYPTION/XHTTP_REALITY_DECRYPTION 时需要同时开启 VLESS Encryption。"
-  fi
-  if [[ -n "${XHTTP_REALITY_DECRYPTION}" ]]; then
-    [[ "${XHTTP_REALITY_DECRYPTION}" =~ ^mlkem768x25519plus\. ]] \
-      || die "XHTTP_REALITY_DECRYPTION 必须是 mlkem768x25519plus 开头的服务端参数。"
-  fi
-  if [[ -n "${XHTTP_REALITY_ENCRYPTION}" ]]; then
-    [[ "${XHTTP_REALITY_ENCRYPTION}" =~ ^mlkem768x25519plus\. ]] \
-      || die "XHTTP_REALITY_ENCRYPTION 必须是 mlkem768x25519plus 开头的客户端参数。"
-  fi
   [[ "${XRAY_VERSION}" == "latest" || "${XRAY_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || die "XRAY_VERSION 必须是 latest 或 x.y.z / vx.y.z。"
   [[ "${SING_BOX_VERSION}" == "latest" || "${SING_BOX_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
@@ -608,11 +550,6 @@ parse_args() {
         REALITY_DOMAIN="$2"
         shift 2
         ;;
-      --xhttp-reality-domain)
-        (($# >= 2)) || die "--xhttp-reality-domain 缺少参数。"
-        XHTTP_REALITY_DOMAIN="$2"
-        shift 2
-        ;;
       --anytls-domain)
         (($# >= 2)) || die "--anytls-domain 缺少参数。"
         ANYTLS_DOMAIN="$2"
@@ -645,22 +582,6 @@ parse_args() {
         REALITY_PORT_EXPLICIT=1
         shift 2
         ;;
-      --xhttp-reality-uuid)
-        (($# >= 2)) || die "--xhttp-reality-uuid 缺少参数。"
-        XHTTP_REALITY_UUID="$2"
-        shift 2
-        ;;
-      --xhttp-reality-path)
-        (($# >= 2)) || die "--xhttp-reality-path 缺少参数。"
-        XHTTP_REALITY_PATH="$2"
-        shift 2
-        ;;
-      --xhttp-reality-port)
-        (($# >= 2)) || die "--xhttp-reality-port 缺少参数。"
-        XHTTP_REALITY_PORT="$2"
-        XHTTP_REALITY_PORT_EXPLICIT=1
-        shift 2
-        ;;
       --anytls-port)
         (($# >= 2)) || die "--anytls-port 缺少参数。"
         ANYTLS_PORT="$2"
@@ -679,10 +600,6 @@ parse_args() {
         ;;
       --rotate-xhttp-key)
         FORCE_XHTTP_KEY_ROTATION=1
-        shift
-        ;;
-      --rotate-xhttp-reality-key)
-        FORCE_XHTTP_REALITY_KEY_ROTATION=1
         shift
         ;;
       --no-install-cli)
@@ -714,17 +631,6 @@ parse_args() {
         XHTTP_VLESS_AUTH_EXPLICIT=1
         shift 2
         ;;
-      --xhttp-reality-vless-encryption)
-        (($# >= 2)) || die "--xhttp-reality-vless-encryption 缺少参数。"
-        XHTTP_REALITY_VLESS_ENCRYPTION="$2"
-        shift 2
-        ;;
-      --xhttp-reality-vless-auth)
-        (($# >= 2)) || die "--xhttp-reality-vless-auth 缺少参数。"
-        XHTTP_REALITY_VLESS_AUTH="$2"
-        XHTTP_REALITY_VLESS_AUTH_EXPLICIT=1
-        shift 2
-        ;;
       -h|--help)
         usage
         exit 0
@@ -745,20 +651,11 @@ parse_args() {
   fi
 }
 
-state_protocol_key() {
-  case "$1" in
-    xhttp-reality|xhttp_reality) printf 'xhttp_reality' ;;
-    *) printf '%s' "$1" ;;
-  esac
-}
-
 state_value() {
   local protocol="$1"
   local field="$2"
-  local state_key
-  state_key="$(state_protocol_key "${protocol}")"
   [[ -f "${STATE_FILE}" ]] || return 0
-  jq -r --arg protocol "${state_key}" --arg field "${field}" \
+  jq -r --arg protocol "${protocol}" --arg field "${field}" \
     '.[$protocol] | if . == null then empty else .[$field] // empty end' \
     "${STATE_FILE}" 2>/dev/null || true
 }
@@ -766,10 +663,8 @@ state_value() {
 state_file_has_node() {
   local state_file="$1"
   local protocol="$2"
-  local state_key
-  state_key="$(state_protocol_key "${protocol}")"
   [[ -f "${state_file}" ]] || return 1
-  [[ "$(jq -r --arg protocol "${state_key}" '.[$protocol] != null' "${state_file}" 2>/dev/null)" == "true" ]]
+  [[ "$(jq -r --arg protocol "${protocol}" '.[$protocol] != null' "${state_file}" 2>/dev/null)" == "true" ]]
 }
 
 state_has_node() {
@@ -788,7 +683,7 @@ init_state() {
       --argjson port "${NGINX_HTTPS_PORT}" \
       --argjson fallback_port "${NGINX_HTTPS_FALLBACK_PORT}" \
       --argjson relay_port "${ANYTLS_RELAY_PORT}" \
-      '{version: 2, https_port: $port, https_fallback_port: $fallback_port, anytls_relay_port: $relay_port, xhttp: null, reality: null, xhttp_reality: null, anytls: null}' >"${tmp}"
+      '{version: 2, https_port: $port, https_fallback_port: $fallback_port, anytls_relay_port: $relay_port, xhttp: null, reality: null, anytls: null}' >"${tmp}"
     chmod 0600 "${tmp}"
     mv -f "${tmp}" "${STATE_FILE}"
   fi
@@ -861,20 +756,18 @@ choose_interactive_mode() {
   1. 部署 XHTTP
   2. 部署 REALITY
   3. 部署 AnyTLS
-  4. 部署 XHTTP + REALITY
-  5. 部署全部协议
-  6. 查看当前状态
-  7. 退出
+  4. 部署全部协议
+  5. 查看当前状态
+  6. 退出
 MENU
-  read -r -p "请输入选项 [1-7]: " choice
+  read -r -p "请输入选项 [1-6]: " choice
   case "${choice}" in
     1) MODE="xhttp" ;;
     2) MODE="reality" ;;
     3) MODE="anytls" ;;
-    4) MODE="xhttp-reality" ;;
-    5) MODE="all" ;;
-    6) status; exit 0 ;;
-    7) exit 0 ;;
+    4) MODE="all" ;;
+    5) status; exit 0 ;;
+    6) exit 0 ;;
     *) die "无效选项：${choice}" ;;
   esac
 }
@@ -918,42 +811,6 @@ MENU
   esac
 }
 
-choose_xhttp_reality_vless_encryption() {
-  local choice
-  if [[ -n "${XHTTP_REALITY_VLESS_ENCRYPTION}" ]]; then
-    return 0
-  fi
-  choice="$(state_value xhttp-reality decryption)"
-  if [[ -n "${choice}" ]]; then
-    XHTTP_REALITY_VLESS_ENCRYPTION="1"
-    return 0
-  fi
-  if ! [[ -t 0 ]]; then
-    XHTTP_REALITY_VLESS_ENCRYPTION="0"
-    return 0
-  fi
-  cat <<'MENU'
-是否为 XHTTP + REALITY 节点开启 VLESS Encryption？
-  1. 开启（ML-KEM-768 抗量子认证，推荐）
-  2. 开启（X25519 认证，握手更轻，不抗量子）
-  3. 不开启（仅依赖 REALITY，默认）
-MENU
-  read -r -p "请输入选项 [1-3，直接回车为 3]: " choice || choice=""
-  case "${choice}" in
-    1)
-      XHTTP_REALITY_VLESS_ENCRYPTION="1"
-      XHTTP_REALITY_VLESS_AUTH="mlkem"
-      ;;
-    2)
-      XHTTP_REALITY_VLESS_ENCRYPTION="1"
-      XHTTP_REALITY_VLESS_AUTH="x25519"
-      ;;
-    *)
-      XHTTP_REALITY_VLESS_ENCRYPTION="0"
-      ;;
-  esac
-}
-
 prompt_domain() {
   local protocol="$1"
   local current="$2"
@@ -961,7 +818,6 @@ prompt_domain() {
   case "${protocol}" in
     xhttp) label="XHTTP 域名" ;;
     reality) label="REALITY 域名" ;;
-    xhttp-reality) label="XHTTP + REALITY 域名" ;;
     anytls) label="AnyTLS 域名" ;;
     *) die "未知协议：${protocol}" ;;
   esac
@@ -978,10 +834,9 @@ prompt_domain() {
 }
 
 resolve_domains() {
-  local existing_xhttp existing_reality existing_xhttp_reality existing_anytls
+  local existing_xhttp existing_reality existing_anytls
   existing_xhttp="$(state_value xhttp domain)"
   existing_reality="$(state_value reality domain)"
-  existing_xhttp_reality="$(state_value xhttp-reality domain)"
   existing_anytls="$(state_value anytls domain)"
 
   case "${MODE}" in
@@ -1013,20 +868,6 @@ resolve_domains() {
   esac
 
   case "${MODE}" in
-    all|xhttp-reality)
-      if [[ -z "${XHTTP_REALITY_DOMAIN}" ]]; then
-        if [[ -n "${existing_xhttp_reality}" ]]; then
-          XHTTP_REALITY_DOMAIN="${existing_xhttp_reality}"
-        elif [[ "${INTERACTIVE}" == "1" ]]; then
-          XHTTP_REALITY_DOMAIN="$(prompt_domain xhttp-reality "")"
-        else
-          die "安装 XHTTP + REALITY 时必须提供 --xhttp-reality-domain。"
-        fi
-      fi
-      ;;
-  esac
-
-  case "${MODE}" in
     all|anytls)
       if [[ -z "${ANYTLS_DOMAIN}" ]]; then
         if [[ -n "${existing_anytls}" ]]; then
@@ -1046,9 +887,6 @@ resolve_domains() {
   if [[ "${MODE}" == "all" || "${MODE}" == "reality" ]]; then
     validate_domain "${REALITY_DOMAIN}" || die "REALITY 域名格式不合法：${REALITY_DOMAIN}"
   fi
-  if [[ "${MODE}" == "all" || "${MODE}" == "xhttp-reality" ]]; then
-    validate_domain "${XHTTP_REALITY_DOMAIN}" || die "XHTTP + REALITY 域名格式不合法：${XHTTP_REALITY_DOMAIN}"
-  fi
   if [[ "${MODE}" == "all" || "${MODE}" == "anytls" ]]; then
     validate_domain "${ANYTLS_DOMAIN}" || die "AnyTLS 域名格式不合法：${ANYTLS_DOMAIN}"
   fi
@@ -1056,11 +894,10 @@ resolve_domains() {
   local domains=() duplicate
   [[ -n "${XHTTP_DOMAIN}" ]] && domains+=("${XHTTP_DOMAIN}")
   [[ -n "${REALITY_DOMAIN}" ]] && domains+=("${REALITY_DOMAIN}")
-  [[ -n "${XHTTP_REALITY_DOMAIN}" ]] && domains+=("${XHTTP_REALITY_DOMAIN}")
   [[ -n "${ANYTLS_DOMAIN}" ]] && domains+=("${ANYTLS_DOMAIN}")
   if ((${#domains[@]} > 1)); then
     duplicate="$(printf '%s\n' "${domains[@]}" | sort | uniq -d | head -n 1)"
-    [[ -z "${duplicate}" ]] || die "XHTTP、REALITY、XHTTP + REALITY 和 AnyTLS 必须使用不同域名：${duplicate}"
+    [[ -z "${duplicate}" ]] || die "XHTTP、REALITY 和 AnyTLS 必须使用不同域名：${duplicate}"
   fi
 
   if [[ -n "${existing_xhttp}" && -n "${XHTTP_DOMAIN}" && "${existing_xhttp}" != "${XHTTP_DOMAIN}" ]]; then
@@ -1068,9 +905,6 @@ resolve_domains() {
   fi
   if [[ -n "${existing_reality}" && -n "${REALITY_DOMAIN}" && "${existing_reality}" != "${REALITY_DOMAIN}" ]]; then
     die "REALITY 已使用域名 ${existing_reality}，更改域名需要先手动迁移旧节点。"
-  fi
-  if [[ -n "${existing_xhttp_reality}" && -n "${XHTTP_REALITY_DOMAIN}" && "${existing_xhttp_reality}" != "${XHTTP_REALITY_DOMAIN}" ]]; then
-    die "XHTTP + REALITY 已使用域名 ${existing_xhttp_reality}，更改域名需要先手动迁移旧节点。"
   fi
   if [[ -n "${existing_anytls}" && -n "${ANYTLS_DOMAIN}" && "${existing_anytls}" != "${ANYTLS_DOMAIN}" ]]; then
     die "AnyTLS 已使用域名 ${existing_anytls}，更改域名需要先手动迁移旧节点。"
@@ -1234,7 +1068,7 @@ restore_backup() {
   fi
   restore_file_from_backup "${state_path}" "${STATE_FILE}"
 
-  if [[ -f "${STATE_FILE}" ]] && jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${STATE_FILE}" >/dev/null 2>&1; then
+  if [[ -f "${STATE_FILE}" ]] && jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null 2>&1; then
     restored_state=1
   fi
   systemctl daemon-reload >/dev/null 2>&1 || true
@@ -1364,9 +1198,6 @@ check_port_availability() {
   if install_uses_protocol reality; then
     port_specs+=("REALITY:$(state_port_or_default reality "${REALITY_PORT}")")
   fi
-  if install_uses_protocol xhttp-reality; then
-    port_specs+=("XHTTP-REALITY:$(state_port_or_default xhttp-reality "${XHTTP_REALITY_PORT}")")
-  fi
   if install_uses_protocol anytls; then
     port_specs+=("AnyTLS:$(state_port_or_default anytls "${ANYTLS_PORT}")")
   fi
@@ -1383,7 +1214,7 @@ check_port_availability() {
           continue
         fi
         ;;
-      XHTTP|REALITY|XHTTP-REALITY)
+      XHTTP|REALITY)
         systemctl is-active --quiet "${XRAY_SERVICE_NAME}.service" 2>/dev/null && continue
         ;;
       AnyTLS)
@@ -1649,19 +1480,12 @@ generate_vless_encryption() {
   printf '%s\n%s\n' "${decryption}" "${encryption}"
 }
 
-prepare_vless_encryption() {
-  local label="$1"
-  local rotate_flag="$2"
-  local want_encryption="$3"
-  local configured_auth="$4"
-  local auth_explicit="$5"
-  local force_rotation="$6"
-  local configured_encryption="$7"
-  local configured_decryption="$8"
-  local existing="$9"
-  local existing_encryption existing_decryption existing_auth auth
+prepare_xhttp_vless_encryption() {
+  # 入参为已构建的 XHTTP 节点 JSON，输出补全 VLESS Encryption 参数后的节点 JSON。
+  local existing="$1" want_encryption auth existing_encryption existing_decryption existing_auth
   local encryption decryption key_lines
 
+  want_encryption="${XHTTP_VLESS_ENCRYPTION}"
   if [[ -z "${want_encryption}" && -n "$(jq -r '.decryption // empty' <<<"${existing}")" ]]; then
     want_encryption="1"
   fi
@@ -1671,69 +1495,43 @@ prepare_vless_encryption() {
   existing_decryption="$(jq -r '.decryption // empty' <<<"${existing}")"
 
   if [[ "${want_encryption}" == "0" ]]; then
-    if [[ -n "${existing_decryption}" && "${force_rotation}" != "1" ]]; then
-      die "关闭已有 VLESS Encryption 会更换凭据，必须显式传入 ${rotate_flag}。"
+    if [[ -n "${existing_decryption}" && "${FORCE_XHTTP_KEY_ROTATION}" != "1" ]]; then
+      die "关闭已有 VLESS Encryption 会更换凭据，必须显式传入 --rotate-xhttp-key。"
     fi
     printf '%s' "$(jq -c 'del(.encryption, .decryption, .vless_auth)' <<<"${existing}")"
     return 0
   fi
 
-  if [[ -n "${existing_decryption}" && "${force_rotation}" != "1" ]]; then
-    if [[ -n "${configured_encryption}" || -n "${configured_decryption}" ]]; then
-      if [[ "${configured_encryption}" == "${existing_encryption}" && "${configured_decryption}" == "${existing_decryption}" ]]; then
+  if [[ -n "${existing_decryption}" && "${FORCE_XHTTP_KEY_ROTATION}" != "1" ]]; then
+    if [[ -n "${XHTTP_ENCRYPTION}" || -n "${XHTTP_DECRYPTION}" ]]; then
+      if [[ "${XHTTP_ENCRYPTION}" == "${existing_encryption}" && "${XHTTP_DECRYPTION}" == "${existing_decryption}" ]]; then
         printf '%s' "${existing}"
         return 0
       fi
-      die "${label} 已开启 VLESS Encryption，替换密钥必须显式传入 ${rotate_flag}。"
+      die "XHTTP 已开启 VLESS Encryption，替换密钥必须显式传入 --rotate-xhttp-key。"
     fi
-    [[ -n "${existing_encryption}" ]] || die "${label} 状态文件缺少客户端 encryption 参数，无法安全复用。"
+    [[ -n "${existing_encryption}" ]] || die "XHTTP 状态文件缺少客户端 encryption 参数，无法安全复用。"
     printf '%s' "${existing}"
     return 0
   fi
 
-  if [[ -n "${configured_encryption}" || -n "${configured_decryption}" ]]; then
-    printf '%s' "$(jq -c --arg e "${configured_encryption}" --arg d "${configured_decryption}" \
+  if [[ -n "${XHTTP_ENCRYPTION}" || -n "${XHTTP_DECRYPTION}" ]]; then
+    printf '%s' "$(jq -c --arg e "${XHTTP_ENCRYPTION}" --arg d "${XHTTP_DECRYPTION}" \
       '.encryption = $e | .decryption = $d' <<<"${existing}")"
     return 0
   fi
 
   existing_auth="$(jq -r '.vless_auth // empty' <<<"${existing}")"
-  auth="${configured_auth}"
-  if [[ "${auth_explicit}" != "1" && -n "${existing_auth}" ]]; then
+  auth="${XHTTP_VLESS_AUTH}"
+  if [[ "${XHTTP_VLESS_AUTH_EXPLICIT}" != "1" && -n "${existing_auth}" ]]; then
     auth="${existing_auth}"
   fi
-  info "生成 ${label} VLESS Encryption 参数（认证方式：${auth}）" >&2
+  info "生成 VLESS Encryption 参数（认证方式：${auth}）" >&2
   key_lines="$(generate_vless_encryption "${auth}")"
   decryption="$(sed -n '1p' <<<"${key_lines}")"
   encryption="$(sed -n '2p' <<<"${key_lines}")"
   printf '%s' "$(jq -c --arg e "${encryption}" --arg d "${decryption}" --arg a "${auth}" \
     '.encryption = $e | .decryption = $d | .vless_auth = $a' <<<"${existing}")"
-}
-
-prepare_xhttp_vless_encryption() {
-  prepare_vless_encryption \
-    "XHTTP" \
-    "--rotate-xhttp-key" \
-    "${XHTTP_VLESS_ENCRYPTION}" \
-    "${XHTTP_VLESS_AUTH}" \
-    "${XHTTP_VLESS_AUTH_EXPLICIT}" \
-    "${FORCE_XHTTP_KEY_ROTATION}" \
-    "${XHTTP_ENCRYPTION}" \
-    "${XHTTP_DECRYPTION}" \
-    "$1"
-}
-
-prepare_xhttp_reality_vless_encryption() {
-  prepare_vless_encryption \
-    "XHTTP + REALITY" \
-    "--rotate-xhttp-reality-key" \
-    "${XHTTP_REALITY_VLESS_ENCRYPTION}" \
-    "${XHTTP_REALITY_VLESS_AUTH}" \
-    "${XHTTP_REALITY_VLESS_AUTH_EXPLICIT}" \
-    "${FORCE_XHTTP_REALITY_KEY_ROTATION}" \
-    "${XHTTP_REALITY_ENCRYPTION}" \
-    "${XHTTP_REALITY_DECRYPTION}" \
-    "$1"
 }
 
 protocol_is_requested() {
@@ -1744,12 +1542,12 @@ protocol_is_requested() {
 state_has_xray_nodes() {
   local state_file="$1"
   [[ -f "${state_file}" ]] \
-    && jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${state_file}" >/dev/null 2>&1
+    && jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null 2>&1
 }
 
 xray_is_in_scope() {
   case "${MODE}" in
-    all|xhttp|reality|xhttp-reality) return 0 ;;
+    all|xhttp|reality) return 0 ;;
   esac
   [[ "${REPAIR_EXISTING}" == "1" ]] && state_has_xray_nodes "${NEW_STATE_FILE}"
 }
@@ -1762,13 +1560,12 @@ anytls_is_in_scope() {
 }
 
 validate_unselected_nodes() {
-  local protocol state_key domain fullchain privkey file symlink
-  for protocol in xhttp reality xhttp-reality anytls; do
-    state_key="$(state_protocol_key "${protocol}")"
-    jq -e --arg protocol "${state_key}" '.[$protocol] != null' "${NEW_STATE_FILE}" >/dev/null || continue
+  local protocol domain fullchain privkey file symlink
+  for protocol in xhttp reality anytls; do
+    jq -e --arg protocol "${protocol}" '.[$protocol] != null' "${NEW_STATE_FILE}" >/dev/null || continue
     protocol_is_requested "${protocol}" && continue
 
-    domain="$(jq -r --arg protocol "${state_key}" '.[$protocol].domain // empty' "${NEW_STATE_FILE}")"
+    domain="$(jq -r --arg protocol "${protocol}" '.[$protocol].domain // empty' "${NEW_STATE_FILE}")"
     validate_domain "${domain}" || die "${protocol} 状态中的域名不合法：${domain}"
 
     fullchain="/etc/letsencrypt/live/${domain}/fullchain.pem"
@@ -1784,14 +1581,6 @@ validate_unselected_nodes() {
           || die "${protocol} 的 Nginx 站点配置不完整。默认不会修改未选协议；请单独执行 --mode ${protocol} 或传入 --repair-existing。"
         grep -Fq 'proxy_protocol' "${file}" \
           || die "${protocol} 的现有站点未启用 PROXY protocol。请单独执行 --mode ${protocol} 或传入 --repair-existing。"
-        ;;
-      xhttp-reality)
-        file="${NGINX_SITES_AVAILABLE}/proxy-stack-xhttp-reality-${domain}.conf"
-        symlink="${NGINX_SITES_ENABLED}/proxy-stack-xhttp-reality-${domain}.conf"
-        [[ -f "${file}" && ( -e "${symlink}" || -L "${symlink}" ) ]] \
-          || die "XHTTP + REALITY 的 Nginx 回落站点配置不完整。默认不会修改未选协议；请单独执行 --mode xhttp-reality 或传入 --repair-existing。"
-        grep -Fq "listen 127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} ssl" "${file}" \
-          || die "XHTTP + REALITY 的本地静态站回落端口配置不完整。请单独执行 --mode xhttp-reality 或传入 --repair-existing。"
         ;;
       anytls)
         file="${NGINX_SITES_AVAILABLE}/proxy-stack-anytls-${domain}.conf"
@@ -1811,13 +1600,11 @@ managed_domains_for_mode() {
   local state_file="$1"
   jq -r --arg mode "${MODE}" --arg repair "${REPAIR_EXISTING}" '
     if $repair == "1" or $mode == "all" then
-      [.xhttp.domain // empty, .reality.domain // empty, .xhttp_reality.domain // empty, .anytls.domain // empty][]
+      [.xhttp.domain // empty, .reality.domain // empty, .anytls.domain // empty][]
     elif $mode == "xhttp" then
       .xhttp.domain // empty
     elif $mode == "reality" then
       .reality.domain // empty
-    elif $mode == "xhttp-reality" then
-      .xhttp_reality.domain // empty
     elif $mode == "anytls" then
       .anytls.domain // empty
     else
@@ -1836,8 +1623,6 @@ prepare_xhttp_node() {
 
   other_domain="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
   [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 REALITY 不能使用同一个域名。"
-  other_domain="$(jq -r '.xhttp_reality.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 XHTTP + REALITY 不能使用同一个域名。"
   other_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
   [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 AnyTLS 不能使用同一个域名。"
 
@@ -1899,8 +1684,6 @@ prepare_reality_node() {
 
   other_domain="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
   [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 REALITY 不能使用同一个域名。"
-  other_domain="$(jq -r '.xhttp_reality.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "REALITY 与 XHTTP + REALITY 不能使用同一个域名。"
   other_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
   [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "REALITY 与 AnyTLS 不能使用同一个域名。"
 
@@ -1952,90 +1735,9 @@ prepare_reality_node() {
   set_new_state_node "reality" "${node_json}"
 }
 
-prepare_xhttp_reality_node() {
-  local existing existing_domain existing_uuid existing_path existing_name existing_port existing_private
-  local existing_public existing_short domain uuid path node_name port private_key public_key short_id node_json other_domain key_lines
-  existing="$(jq -c '.xhttp_reality // null' "${NEW_STATE_FILE}")"
-  existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
-  domain="${XHTTP_REALITY_DOMAIN:-${existing_domain}}"
-  validate_domain "${domain}" || die "XHTTP + REALITY 域名格式不合法：${domain}"
-
-  other_domain="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP + REALITY 与 XHTTP 不能使用同一个域名。"
-  other_domain="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP + REALITY 与 REALITY 不能使用同一个域名。"
-  other_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP + REALITY 与 AnyTLS 不能使用同一个域名。"
-
-  existing_uuid="$(jq -r 'if . == null then empty else .uuid // empty end' <<<"${existing}")"
-  existing_path="$(jq -r 'if . == null then empty else .path // empty end' <<<"${existing}")"
-  existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
-  existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
-  existing_private="$(jq -r 'if . == null then empty else .private_key // empty end' <<<"${existing}")"
-  existing_public="$(jq -r 'if . == null then empty else .public_key // empty end' <<<"${existing}")"
-  existing_short="$(jq -r 'if . == null then empty else .short_id // empty end' <<<"${existing}")"
-
-  if [[ -n "${existing_uuid}" ]]; then
-    [[ -z "${XHTTP_REALITY_UUID}" || "${XHTTP_REALITY_UUID}" == "${existing_uuid}" ]] \
-      || die "XHTTP + REALITY 已存在，不能直接更改 UUID。"
-    uuid="${existing_uuid}"
-    private_key="${existing_private}"
-    public_key="${existing_public}"
-    short_id="${existing_short}"
-  else
-    uuid="${XHTTP_REALITY_UUID:-$(xray uuid)}"
-    key_lines="$(generate_reality_keys)"
-    private_key="$(printf '%s\n' "${key_lines}" | sed -n '1p')"
-    public_key="$(printf '%s\n' "${key_lines}" | sed -n '2p')"
-    short_id="$(openssl rand -hex 8)"
-  fi
-  validate_uuid "${uuid}" || die "XHTTP + REALITY UUID 格式不合法。"
-  [[ "${private_key}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "XHTTP + REALITY 私钥格式不合法。"
-  [[ "${public_key}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "XHTTP + REALITY 公钥格式不合法。"
-  [[ "${short_id}" =~ ^[0-9A-Fa-f]{2,16}$ ]] \
-    || die "XHTTP + REALITY shortId 格式不合法。"
-  (( ${#short_id} % 2 == 0 )) || die "XHTTP + REALITY shortId 长度必须是偶数。"
-
-  if [[ -n "${existing_path}" ]]; then
-    if [[ -n "${XHTTP_REALITY_PATH}" ]]; then
-      path="$(normalize_xhttp_path "${XHTTP_REALITY_PATH}")" || die "XHTTP + REALITY 路径格式不合法。"
-      [[ "${path}" == "${existing_path}" ]] || die "XHTTP + REALITY 已存在，不能直接更改路径。"
-    fi
-    path="${existing_path}"
-  else
-    if [[ -n "${XHTTP_REALITY_PATH}" ]]; then
-      path="$(normalize_xhttp_path "${XHTTP_REALITY_PATH}")" || die "XHTTP + REALITY 路径格式不合法。"
-    else
-      path="/$(openssl rand -hex 16)/"
-    fi
-  fi
-
-  port="${existing_port}"
-  if [[ "${port}" == "0" ]]; then
-    port="${XHTTP_REALITY_PORT}"
-  fi
-  if [[ "${existing_port}" != "0" && "${XHTTP_REALITY_PORT_EXPLICIT}" == "1" && "${XHTTP_REALITY_PORT}" != "${existing_port}" ]]; then
-    die "XHTTP + REALITY 已使用端口 ${existing_port}，不能直接改为 ${XHTTP_REALITY_PORT}；请先迁移节点。"
-  fi
-  validate_port "${port}" || die "XHTTP + REALITY 端口不合法：${port}"
-  node_name="${existing_name:-XHTTP-REALITY-$(site_brand "${domain}")}"
-
-  node_json="$(prepare_xhttp_reality_vless_encryption "$(jq -n \
-    --arg domain "${domain}" \
-    --arg uuid "${uuid}" \
-    --arg path "${path}" \
-    --arg node_name "${node_name}" \
-    --arg private_key "${private_key}" \
-    --arg public_key "${public_key}" \
-    --arg short_id "${short_id}" \
-    --argjson port "${port}" \
-    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:"packet-up", private_key:$private_key, public_key:$public_key, short_id:$short_id, site_variant:4}')")"
-  set_new_state_node "xhttp_reality" "${node_json}"
-}
-
 prepare_anytls_node() {
   local existing existing_domain existing_password existing_name existing_port
-  local domain password node_name port node_json other_xhttp other_reality other_xhttp_reality
+  local domain password node_name port node_json other_xhttp other_reality
   existing="$(jq -c '.anytls // null' "${NEW_STATE_FILE}")"
   existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
   domain="${ANYTLS_DOMAIN:-${existing_domain}}"
@@ -2043,10 +1745,8 @@ prepare_anytls_node() {
 
   other_xhttp="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
   other_reality="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
-  other_xhttp_reality="$(jq -r '.xhttp_reality.domain // empty' "${NEW_STATE_FILE}")"
   [[ -z "${other_xhttp}" || "${other_xhttp}" != "${domain}" ]] || die "AnyTLS 与 XHTTP 不能使用同一个域名。"
   [[ -z "${other_reality}" || "${other_reality}" != "${domain}" ]] || die "AnyTLS 与 REALITY 不能使用同一个域名。"
-  [[ -z "${other_xhttp_reality}" || "${other_xhttp_reality}" != "${domain}" ]] || die "AnyTLS 与 XHTTP + REALITY 不能使用同一个域名。"
 
   existing_password="$(jq -r 'if . == null then empty else .password // empty end' <<<"${existing}")"
   existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
@@ -2277,85 +1977,6 @@ NGINX_REALITY
   info "已写入 REALITY Nginx 配置 ${file}"
 }
 
-render_xhttp_reality_nginx() {
-  local node domain file symlink fallback_listen_line http2_line tmp
-  node="$(jq -c '.xhttp_reality // empty' "${NEW_STATE_FILE}")"
-  [[ -n "${node}" ]] || return 0
-  domain="$(jq -r '.domain' <<<"${node}")"
-  validate_domain "${domain}" || die "XHTTP + REALITY 状态中的域名不合法。"
-  file="${NGINX_SITES_AVAILABLE}/proxy-stack-xhttp-reality-${domain}.conf"
-  symlink="${NGINX_SITES_ENABLED}/proxy-stack-xhttp-reality-${domain}.conf"
-
-  fallback_listen_line="listen 127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} ssl;"
-  http2_line="http2 on;"
-  if ! dpkg --compare-versions "${NGINX_VER}" ge "1.25.1"; then
-    fallback_listen_line="listen 127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} ssl http2;"
-    http2_line=""
-  fi
-
-  tmp="$(mktemp "${NGINX_SITES_AVAILABLE}/.proxy-stack-xhttp-reality.XXXXXX")"
-  cat >"${tmp}" <<NGINX_XHTTP_REALITY
-server {
-    listen 80;
-    listen [::]:80;
-    server_name ${domain};
-    server_tokens off;
-
-    location ^~ /.well-known/acme-challenge/ {
-        root ${ACME_ROOT};
-        default_type text/plain;
-    }
-
-    location / {
-        return 301 https://\$host\$request_uri;
-    }
-}
-
-server {
-    ${fallback_listen_line}
-    ${http2_line}
-    server_name ${domain};
-    server_tokens off;
-
-    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_session_timeout 1d;
-    ssl_session_tickets off;
-
-    root ${WEB_ROOT}/${domain};
-    index index.html;
-    autoindex off;
-
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" always;
-    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
-
-    error_page 404 /404.html;
-
-    location ~* \.(?:css|js|svg|ico|png|jpg|jpeg|webp|woff2)$ {
-        try_files \$uri =404;
-        expires 7d;
-    }
-
-    location / {
-        try_files \$uri \$uri/ =404;
-    }
-
-    location = /404.html {
-        internal;
-    }
-}
-NGINX_XHTTP_REALITY
-  chmod 0644 "${tmp}"
-  mv -f "${tmp}" "${file}"
-  ln -sfn "${file}" "${symlink}"
-  info "已写入 XHTTP + REALITY 回落站点配置 ${file}"
-}
-
 copy_anytls_certificates() {
   local domain="$1"
   local fullchain="/etc/letsencrypt/live/${domain}/fullchain.pem"
@@ -2425,7 +2046,6 @@ render_default_https_site() {
   domain="$(jq -r '
     if .xhttp != null then .xhttp.domain
     elif .reality != null then .reality.domain
-    elif .xhttp_reality != null then .xhttp_reality.domain
     elif .anytls != null then .anytls.domain
     else empty end
   ' "${NEW_STATE_FILE}")"
@@ -2695,70 +2315,6 @@ CLIENT_XHTTP
   mv -f "${tmp}" "${uri_file}"
 }
 
-write_xhttp_reality_client() {
-  local node domain uuid path node_name public_key short_id file uri_file node_name_yaml node_name_encoded path_encoded uri
-  local vless_encryption encryption_yaml encryption_encoded
-  node="$(jq -c '.xhttp_reality // empty' "${NEW_STATE_FILE}")"
-  [[ -n "${node}" ]] || return 0
-  domain="$(jq -r '.domain' <<<"${node}")"
-  uuid="$(jq -r '.uuid' <<<"${node}")"
-  path="$(jq -r '.path' <<<"${node}")"
-  node_name="$(jq -r '.node_name' <<<"${node}")"
-  public_key="$(jq -r '.public_key' <<<"${node}")"
-  short_id="$(jq -r '.short_id' <<<"${node}")"
-  file="${CLIENT_DIR}/xhttp-reality-${domain}.yaml"
-  uri_file="${CLIENT_DIR}/xhttp-reality-${domain}.uri"
-  node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
-  vless_encryption="$(jq -r '.encryption // empty' <<<"${node}")"
-  encryption_yaml=""
-  if [[ -n "${vless_encryption}" ]]; then
-    encryption_yaml="encryption: ${vless_encryption}"
-  fi
-
-  local tmp
-  tmp="$(mktemp "${CLIENT_DIR}/.xhttp-reality.XXXXXX")"
-  cat >"${tmp}" <<CLIENT_XHTTP_REALITY
-proxies:
-  - name: ${node_name_yaml}
-    type: vless
-    server: ${domain}
-    port: 443
-    uuid: ${uuid}
-    ${encryption_yaml}
-    udp: true
-    tls: true
-    servername: ${domain}
-    network: xhttp
-    client-fingerprint: chrome
-    alpn:
-      - h2
-    reality-opts:
-      public-key: ${public_key}
-      short-id: ${short_id}
-      support-x25519mlkem768: true
-    xhttp-opts:
-      host: ${domain}
-      path: ${path}
-      mode: packet-up
-      reuse-settings:
-        max-connections: "1"
-        h-max-reusable-secs: "300"
-        h-max-request-times: "1000"
-        h-keep-alive-period: 30
-CLIENT_XHTTP_REALITY
-  chmod 0600 "${tmp}"
-  mv -f "${tmp}" "${file}"
-
-  node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
-  path_encoded="$(printf '%s' "${path}" | jq -sRr @uri)"
-  encryption_encoded="$(printf '%s' "${vless_encryption:-none}" | jq -sRr @uri)"
-  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2#${node_name_encoded}"
-  tmp="$(mktemp "${CLIENT_DIR}/.xhttp-reality-uri.XXXXXX")"
-  printf '%s\n' "${uri}" >"${tmp}"
-  chmod 0600 "${tmp}"
-  mv -f "${tmp}" "${uri_file}"
-}
-
 write_reality_client() {
   local node domain uuid node_name public_key short_id flow file uri_file node_name_yaml node_name_encoded uri
   node="$(jq -c '.reality // empty' "${NEW_STATE_FILE}")"
@@ -2805,7 +2361,7 @@ CLIENT_REALITY
 }
 
 deploy_state_nodes() {
-  local xhttp_domain reality_domain xhttp_reality_domain anytls_domain node variant
+  local xhttp_domain reality_domain anytls_domain node variant
   if jq -e '.xhttp != null' "${NEW_STATE_FILE}" >/dev/null && protocol_is_requested xhttp; then
     xhttp_domain="$(jq -r '.xhttp.domain' "${NEW_STATE_FILE}")"
     node="$(jq -c '.xhttp' "${NEW_STATE_FILE}")"
@@ -2824,16 +2380,6 @@ deploy_state_nodes() {
     ensure_static_site "${reality_domain}" "${variant}"
     render_reality_nginx
     write_reality_client
-  fi
-
-  if jq -e '.xhttp_reality != null' "${NEW_STATE_FILE}" >/dev/null && protocol_is_requested xhttp-reality; then
-    xhttp_reality_domain="$(jq -r '.xhttp_reality.domain' "${NEW_STATE_FILE}")"
-    node="$(jq -c '.xhttp_reality' "${NEW_STATE_FILE}")"
-    variant="$(jq -r '.site_variant // 4' <<<"${node}")"
-    ensure_certificate "${xhttp_reality_domain}"
-    ensure_static_site "${xhttp_reality_domain}" "${variant}"
-    render_xhttp_reality_nginx
-    write_xhttp_reality_client
   fi
 
   if jq -e '.anytls != null' "${NEW_STATE_FILE}" >/dev/null && protocol_is_requested anytls; then
@@ -2875,36 +2421,6 @@ build_xray_config_json() {
             xhttpSettings: {
               path: .path,
               mode: "packet-up"
-            }
-          }
-        }),
-        ($s.xhttp_reality | select(. != null) | {
-          tag: "xhttp-reality-in",
-          listen: "127.0.0.1",
-          port: .port,
-          protocol: "vless",
-          settings: {
-            clients: [{id: .uuid, flow: ""}],
-            decryption: (.decryption // "none")
-          },
-          streamSettings: {
-            network: "xhttp",
-            security: "reality",
-            sockopt: {
-              acceptProxyProtocol: true
-            },
-            xhttpSettings: {
-              path: .path,
-              mode: "packet-up"
-            },
-            realitySettings: {
-              dest: ("127.0.0.1:" + $fallback_port),
-              serverNames: [.domain],
-              privateKey: .private_key,
-              minClientVer: $min_client_ver,
-              shortIds: [.short_id],
-              spiderX: "/",
-              show: false
             }
           }
         }),
@@ -2958,7 +2474,7 @@ write_xray_service() {
   tmp="$(mktemp "${service_dir}/.xray-proxy-stack.XXXXXX")"
   cat >"${tmp}" <<XRAY_SERVICE
 [Unit]
-Description=Xray proxy stack for XHTTP, REALITY and XHTTP + REALITY
+Description=Xray proxy stack for XHTTP and REALITY
 After=network-online.target nss-lookup.target
 Wants=network-online.target
 StartLimitIntervalSec=60
@@ -3000,25 +2516,19 @@ XRAY_SERVICE
 }
 
 render_stream_config() {
-  local xhttp_domain reality_domain xhttp_reality_domain anytls_domain reality_port xhttp_reality_port anytls_port tmp
+  local xhttp_domain reality_domain anytls_domain reality_port anytls_port tmp
   xhttp_domain="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
   reality_domain="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
-  xhttp_reality_domain="$(jq -r '.xhttp_reality.domain // empty' "${NEW_STATE_FILE}")"
   anytls_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
   reality_port="$(jq -r '.reality.port // empty' "${NEW_STATE_FILE}")"
-  xhttp_reality_port="$(jq -r '.xhttp_reality.port // empty' "${NEW_STATE_FILE}")"
   anytls_port="$(jq -r '.anytls.port // empty' "${NEW_STATE_FILE}")"
-  [[ -n "${xhttp_domain}${reality_domain}${xhttp_reality_domain}${anytls_domain}" ]] || die "没有可部署的节点状态。"
+  [[ -n "${xhttp_domain}${reality_domain}${anytls_domain}" ]] || die "没有可部署的节点状态。"
   if [[ -n "${xhttp_domain}" ]]; then
     validate_domain "${xhttp_domain}" || die "XHTTP 状态中的域名不合法。"
   fi
   if [[ -n "${reality_domain}" ]]; then
     validate_domain "${reality_domain}" || die "REALITY 状态中的域名不合法。"
     validate_port "${reality_port}" || die "REALITY 状态中的端口不合法。"
-  fi
-  if [[ -n "${xhttp_reality_domain}" ]]; then
-    validate_domain "${xhttp_reality_domain}" || die "XHTTP + REALITY 状态中的域名不合法。"
-    validate_port "${xhttp_reality_port}" || die "XHTTP + REALITY 状态中的端口不合法。"
   fi
   if [[ -n "${anytls_domain}" ]]; then
     validate_domain "${anytls_domain}" || die "AnyTLS 状态中的域名不合法。"
@@ -3043,9 +2553,6 @@ render_stream_config() {
     fi
     if [[ -n "${reality_domain}" ]]; then
       printf '        %s 127.0.0.1:%s;\n' "${reality_domain}" "${reality_port}"
-    fi
-    if [[ -n "${xhttp_reality_domain}" ]]; then
-      printf '        %s 127.0.0.1:%s;\n' "${xhttp_reality_domain}" "${xhttp_reality_port}"
     fi
     if [[ -n "${anytls_domain}" ]]; then
       printf '        %s 127.0.0.1:%s;\n' "${anytls_domain}" "${ANYTLS_RELAY_PORT}"
@@ -3164,7 +2671,7 @@ activate_services() {
   systemctl daemon-reload
 
   if ((manage_xray == 1)); then
-    if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${state_file}" >/dev/null; then
+    if jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null; then
       systemctl enable "${XRAY_SERVICE_NAME}.service"
       systemctl restart "${XRAY_SERVICE_NAME}.service"
     else
@@ -3185,7 +2692,7 @@ activate_services() {
   systemctl reload nginx
 
   systemctl is-active --quiet nginx || die "Nginx 未能正常运行。"
-  if ((manage_xray == 1)) && jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${state_file}" >/dev/null; then
+  if ((manage_xray == 1)) && jq -e '.xhttp != null or .reality != null' "${state_file}" >/dev/null; then
     systemctl is-active --quiet "${XRAY_SERVICE_NAME}.service" \
       || die "Xray 未能正常运行，请检查 journalctl -u ${XRAY_SERVICE_NAME}。"
   fi
@@ -3198,7 +2705,7 @@ activate_services() {
 show_nodes() {
   require_root
   if [[ ! -f "${STATE_FILE}" ]]; then
-    echo "尚未部署 XHTTP、REALITY、XHTTP + REALITY 或 AnyTLS。"
+    echo "尚未部署 XHTTP、REALITY 或 AnyTLS。"
     return
   fi
   command -v jq >/dev/null 2>&1 || die "未安装 jq，无法读取状态文件。"
@@ -3280,53 +2787,6 @@ show_nodes() {
   else
     echo
     echo "---------- REALITY ----------"
-    echo "未安装"
-  fi
-
-  if jq -e '.xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
-    local xr_domain xr_uuid xr_path xr_name xr_port xr_public xr_short xr_uri cert_file
-    local xr_encryption xr_decryption xr_auth
-    xr_domain="$(jq -r '.xhttp_reality.domain' "${STATE_FILE}")"
-    xr_uuid="$(jq -r '.xhttp_reality.uuid' "${STATE_FILE}")"
-    xr_path="$(jq -r '.xhttp_reality.path' "${STATE_FILE}")"
-    xr_name="$(jq -r '.xhttp_reality.node_name' "${STATE_FILE}")"
-    xr_port="$(jq -r '.xhttp_reality.port' "${STATE_FILE}")"
-    xr_public="$(jq -r '.xhttp_reality.public_key' "${STATE_FILE}")"
-    xr_short="$(jq -r '.xhttp_reality.short_id' "${STATE_FILE}")"
-    cert_file="/etc/letsencrypt/live/${xr_domain}/fullchain.pem"
-
-    echo
-    echo "---------- XHTTP + REALITY ----------"
-    echo "名称:          ${xr_name}"
-    echo "域名:          ${xr_domain}"
-    echo "公网端口:      443"
-    echo "传输协议:      VLESS XHTTP + REALITY (packet-up)"
-    if [[ -n "$(jq -r '.xhttp_reality.encryption // empty' "${STATE_FILE}")" ]]; then
-      xr_auth="$(jq -r '.xhttp_reality.vless_auth // "mlkem"' "${STATE_FILE}")"
-      xr_encryption="$(jq -r '.xhttp_reality.encryption' "${STATE_FILE}")"
-      xr_decryption="$(jq -r '.xhttp_reality.decryption' "${STATE_FILE}")"
-      echo "VLESS 加密:    已启用（认证：${xr_auth}）"
-      echo "Encryption:    $(display_secret "${xr_encryption}")"
-      echo "Decryption:    $(display_secret "${xr_decryption}")"
-    else
-      echo "VLESS 加密:    未启用（decryption: none）"
-    fi
-    echo "UUID:          $(display_secret "${xr_uuid}")"
-    echo "路径:          ${xr_path}"
-    echo "SNI:           ${xr_domain}"
-    echo "公钥:          ${xr_public}"
-    echo "ShortId:       ${xr_short}"
-    echo "内部端口:      127.0.0.1:${xr_port}"
-    echo "本地回落:      127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT} -> Nginx 静态站"
-    if [[ -f "${cert_file}" ]]; then
-      echo "证书到期:      $(openssl x509 -in "${cert_file}" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
-    fi
-    echo "客户端 YAML:   ${CLIENT_DIR}/xhttp-reality-${xr_domain}.yaml"
-    xr_uri="$(cat "${CLIENT_DIR}/xhttp-reality-${xr_domain}.uri" 2>/dev/null || true)"
-    echo "VLESS URI:     $(display_secret "${xr_uri}")"
-  else
-    echo
-    echo "---------- XHTTP + REALITY ----------"
     echo "未安装"
   fi
 
@@ -3419,7 +2879,6 @@ refresh_client_files_from_state() {
   NEW_STATE_FILE="${STATE_FILE}"
   write_xhttp_client
   write_reality_client
-  write_xhttp_reality_client
   write_anytls_client
   NEW_STATE_FILE="${previous_new_state}"
 }
@@ -3427,12 +2886,7 @@ refresh_client_files_from_state() {
 export_clash_content() {
   local -a files=()
   local file
-  for file in "${CLIENT_DIR}"/xhttp-*.yaml; do
-    [[ -f "${file}" ]] || continue
-    [[ "${file##*/}" == xhttp-reality-* ]] && continue
-    files+=("${file}")
-  done
-  for file in "${CLIENT_DIR}"/xhttp-reality-*.yaml "${CLIENT_DIR}"/reality-*.yaml "${CLIENT_DIR}"/anytls-*.yaml; do
+  for file in "${CLIENT_DIR}"/xhttp-*.yaml "${CLIENT_DIR}"/reality-*.yaml "${CLIENT_DIR}"/anytls-*.yaml; do
     [[ -f "${file}" ]] && files+=("${file}")
   done
   if ((${#files[@]} == 0)); then
@@ -3459,21 +2913,6 @@ export_surge_content() {
     printf 'tls=true, sni=%s, alpn=h2, client-fingerprint=chrome, xhttp=true, xhttp-path=%s, xhttp-host=%s, xhttp-mode=packet-up, xhttp-xmux-max-connections=1, xhttp-xmux-max-reusable-secs=300, xhttp-xmux-max-request-times=1000, xhttp-xmux-keep-alive=30\n' \
       "${domain}" "${path}" "${domain}"
   fi
-  if jq -e '.xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
-    node="$(jq -c '.xhttp_reality' "${STATE_FILE}")"
-    domain="$(jq -r '.domain' <<<"${node}")"
-    uuid="$(jq -r '.uuid' <<<"${node}")"
-    node_name="$(jq -r '.node_name' <<<"${node}")"
-    path="$(jq -r '.path' <<<"${node}")"
-    public_key="$(jq -r '.public_key' <<<"${node}")"
-    short_id="$(jq -r '.short_id' <<<"${node}")"
-    encryption="$(jq -r '.encryption // empty' <<<"${node}")"
-    printf '%s = vless, %s, 443, username=%s, ' "${node_name}" "${domain}" "${uuid}"
-    [[ -n "${encryption}" ]] && printf 'encryption=%s, ' "${encryption}"
-    printf 'sni=%s, reality-public-key=%s, reality-short-id=%s, client-fingerprint=chrome, xhttp=true, xhttp-path=%s, xhttp-host=%s, xhttp-mode=packet-up\n' \
-      "${domain}" "${public_key}" "${short_id}" "${path}" "${domain}"
-  fi
-
   if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
     node="$(jq -c '.reality' "${STATE_FILE}")"
     domain="$(jq -r '.domain' <<<"${node}")"
@@ -3497,12 +2936,7 @@ export_surge_content() {
 
 export_uri_content() {
   local file
-  for file in "${CLIENT_DIR}"/xhttp-*.uri; do
-    [[ -f "${file}" ]] || continue
-    [[ "${file##*/}" == xhttp-reality-* ]] && continue
-    cat "${file}"
-  done
-  for file in "${CLIENT_DIR}"/xhttp-reality-*.uri "${CLIENT_DIR}"/reality-*.uri "${CLIENT_DIR}"/anytls-*.uri; do
+  for file in "${CLIENT_DIR}"/xhttp-*.uri "${CLIENT_DIR}"/reality-*.uri "${CLIENT_DIR}"/anytls-*.uri; do
     [[ -f "${file}" ]] || continue
     cat "${file}"
   done
@@ -3521,19 +2955,6 @@ export_json_content() {
       path: .xhttp.path,
       mode: "packet-up",
       alpn: ["h2"]
-    } end),
-    xhttp_reality: (if .xhttp_reality == null then null else {
-      name: .xhttp_reality.node_name,
-      protocol: "xhttp-reality",
-      domain: .xhttp_reality.domain,
-      port: 443,
-      uuid: .xhttp_reality.uuid,
-      encryption: (.xhttp_reality.encryption // null),
-      path: .xhttp_reality.path,
-      mode: "packet-up",
-      public_key: .xhttp_reality.public_key,
-      short_id: .xhttp_reality.short_id,
-      fallback: ("127.0.0.1:" + (.https_fallback_port // 8446 | tostring))
     } end),
     reality: (if .reality == null then null else {
       name: .reality.node_name,
@@ -3819,7 +3240,7 @@ doctor_https_fallback() {
 show_doctor() {
   require_root
   local tmpdir domain state_https_port state_fallback_port state_relay_port
-  local state_xhttp_port state_reality_port state_xhttp_reality_port state_anytls_port
+  local state_xhttp_port state_reality_port state_anytls_port
   tmpdir="$(mktemp -d)"
   DOCTOR_FAILED=0
   DOCTOR_WARNED=0
@@ -3841,14 +3262,12 @@ show_doctor() {
     state_relay_port="$(jq -r '.anytls_relay_port // empty' "${STATE_FILE}")"
     state_xhttp_port="$(jq -r '.xhttp.port // empty' "${STATE_FILE}")"
     state_reality_port="$(jq -r '.reality.port // empty' "${STATE_FILE}")"
-    state_xhttp_reality_port="$(jq -r '.xhttp_reality.port // empty' "${STATE_FILE}")"
     state_anytls_port="$(jq -r '.anytls.port // empty' "${STATE_FILE}")"
     state_https_port="${state_https_port:-${NGINX_HTTPS_PORT}}"
     state_fallback_port="${state_fallback_port:-${NGINX_HTTPS_FALLBACK_PORT}}"
     state_relay_port="${state_relay_port:-${ANYTLS_RELAY_PORT}}"
     state_xhttp_port="${state_xhttp_port:-${XHTTP_PORT}}"
     state_reality_port="${state_reality_port:-${REALITY_PORT}}"
-    state_xhttp_reality_port="${state_xhttp_reality_port:-${XHTTP_REALITY_PORT}}"
     state_anytls_port="${state_anytls_port:-${ANYTLS_PORT}}"
   fi
 
@@ -3860,7 +3279,7 @@ show_doctor() {
       sed 's/^/       /' "${tmpdir}/nginx.log" >&2
     fi
 
-    if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
+    if jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null; then
       if /usr/local/bin/xray run -test -config "${XRAY_CONFIG}" >"${tmpdir}/xray.log" 2>&1; then
         doctor_ok "Xray 配置校验通过"
       else
@@ -3902,14 +3321,14 @@ show_doctor() {
         doctor_fail "公网端口未监听：${port}"
       fi
     done
-    if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null or .anytls != null' "${STATE_FILE}" >/dev/null; then
+    if jq -e '.xhttp != null or .reality != null or .anytls != null' "${STATE_FILE}" >/dev/null; then
       if port_is_listening "${state_https_port}"; then
         doctor_ok "默认 HTTPS 伪装站端口监听正常：${state_https_port}"
       else
         doctor_fail "默认 HTTPS 伪装站端口未监听：${state_https_port}"
       fi
     fi
-    if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
+    if jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null; then
       if port_is_listening "${state_fallback_port}"; then
         doctor_ok "HTTPS 回落后端端口监听正常：${state_fallback_port}"
       else
@@ -3928,13 +3347,6 @@ show_doctor() {
         doctor_ok "XHTTP 内部端口监听正常：${state_xhttp_port}"
       else
         doctor_fail "XHTTP 内部端口未监听：${state_xhttp_port}"
-      fi
-    fi
-    if jq -e '.xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
-      if port_is_listening "${state_xhttp_reality_port}"; then
-        doctor_ok "XHTTP + REALITY 内部端口监听正常：${state_xhttp_reality_port}"
-      else
-        doctor_fail "XHTTP + REALITY 内部端口未监听：${state_xhttp_reality_port}"
       fi
     fi
     if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
@@ -3960,7 +3372,7 @@ show_doctor() {
     if grep -Fq 'trustedXForwardedFor' "${XRAY_CONFIG}" 2>/dev/null \
       || grep -Fq 'acceptProxyProtocol' "${XRAY_CONFIG}" 2>/dev/null; then
       doctor_ok "Xray 已启用真实客户端 IP 传递"
-    elif jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
+    elif jq -e '.xhttp != null or .reality != null' "${STATE_FILE}" >/dev/null; then
       doctor_fail "Xray 未启用真实客户端 IP 传递"
     fi
 
@@ -3968,7 +3380,7 @@ show_doctor() {
       [[ -n "${protocol}" && -n "${domain}" ]] || continue
       doctor_certificate "${protocol}" "${domain}"
       doctor_http_route "${domain}"
-      if [[ "${protocol}" == "xhttp" || "${protocol}" == "reality" || "${protocol}" == "xhttp-reality" ]]; then
+      if [[ "${protocol}" == "xhttp" || "${protocol}" == "reality" ]]; then
         doctor_https_fallback "${protocol}" "${domain}"
       else
         doctor_ok "AnyTLS HTTPS 回落不适用；HTTP 静态站已检查"
@@ -3982,7 +3394,6 @@ show_doctor() {
       [
         (if .xhttp != null then ["xhttp", .xhttp.domain] else empty end),
         (if .reality != null then ["reality", .reality.domain] else empty end),
-        (if .xhttp_reality != null then ["xhttp-reality", .xhttp_reality.domain] else empty end),
         (if .anytls != null then ["anytls", .anytls.domain] else empty end)
       ][] | @tsv
     ' "${STATE_FILE}")
@@ -4020,7 +3431,7 @@ show_doctor() {
 show_status() {
   require_root
   if [[ ! -f "${STATE_FILE}" ]]; then
-    echo "尚未部署 XHTTP、REALITY、XHTTP + REALITY 或 AnyTLS。"
+    echo "尚未部署 XHTTP、REALITY 或 AnyTLS。"
     return
   fi
   command -v jq >/dev/null 2>&1 || die "未安装 jq，无法读取状态文件。"
@@ -4035,10 +3446,6 @@ show_status() {
     if .reality != null then
       "REALITY\n  域名: \(.reality.domain)\n  UUID: \(secret(.reality.uuid))\n  ShortId: \(.reality.short_id)\n  内部端口: \(.reality.port)"
     else "REALITY\n  未安装" end,
-    if .xhttp_reality != null then
-      "XHTTP + REALITY\n  域名: \(.xhttp_reality.domain)\n  UUID: \(secret(.xhttp_reality.uuid))\n  路径: \(.xhttp_reality.path)\n  ShortId: \(.xhttp_reality.short_id)\n  内部端口: \(.xhttp_reality.port)\n  本地回落: 127.0.0.1:" + (.https_fallback_port // 8446 | tostring)
-      + "\n  VLESS 加密: " + (if (.xhttp_reality.decryption // "none") != "none" then "已启用（认证：" + (.xhttp_reality.vless_auth // "mlkem") + "）" else "未启用" end)
-    else "XHTTP + REALITY\n  未安装" end,
     if .anytls != null then
       "ANYTLS\n  域名: \(.anytls.domain)\n  密码: \(secret(.anytls.password))\n  内部端口: \(.anytls.port)"
     else "ANYTLS\n  未安装" end
@@ -4057,7 +3464,7 @@ show_status() {
     if [[ -f "/etc/letsencrypt/live/${domain}/fullchain.pem" ]]; then
       printf '证书 %s: %s\n' "${domain}" "$(openssl x509 -in "/etc/letsencrypt/live/${domain}/fullchain.pem" -noout -enddate 2>/dev/null)"
     fi
-  done < <(jq -r '[.xhttp.domain // empty, .reality.domain // empty, .xhttp_reality.domain // empty, .anytls.domain // empty][]' "${STATE_FILE}")
+  done < <(jq -r '[.xhttp.domain // empty, .reality.domain // empty, .anytls.domain // empty][]' "${STATE_FILE}")
 
   echo
   echo "================ 监听端口 ================"
@@ -4066,7 +3473,7 @@ show_status() {
     local port port_regex
     while IFS= read -r port; do
       [[ -n "${port}" ]] && ports+=("${port}")
-    done < <(jq -r '[.https_port, .https_fallback_port, .anytls_relay_port, .xhttp.port, .reality.port, .xhttp_reality.port, .anytls.port][] | select(. != null) | tostring' "${STATE_FILE}")
+    done < <(jq -r '[.https_port, .https_fallback_port, .anytls_relay_port, .xhttp.port, .reality.port, .anytls.port][] | select(. != null) | tostring' "${STATE_FILE}")
     port_regex="$(printf '%s\n' "${ports[@]}" | sort -u | paste -sd '|' -)"
     ss -lntp | awk -v ports="${port_regex}" 'NR == 1 || $4 ~ ":(" ports ")$"'
   fi
@@ -4076,11 +3483,9 @@ show_status() {
 }
 
 print_install_summary() {
-  local xhttp_domain reality_domain xhttp_reality_domain xhttp_reality_state_port xhttp_reality_vless_auth anytls_domain
+  local xhttp_domain reality_domain anytls_domain
   xhttp_domain="$(jq -r '.xhttp.domain // empty' "${STATE_FILE}")"
   reality_domain="$(jq -r '.reality.domain // empty' "${STATE_FILE}")"
-  xhttp_reality_domain="$(jq -r '.xhttp_reality.domain // empty' "${STATE_FILE}")"
-  xhttp_reality_state_port="$(jq -r '.xhttp_reality.port // empty' "${STATE_FILE}")"
   anytls_domain="$(jq -r '.anytls.domain // empty' "${STATE_FILE}")"
 
   echo
@@ -4101,25 +3506,13 @@ print_install_summary() {
     echo "REALITY 客户端:  ${CLIENT_DIR}/reality-${reality_domain}.yaml"
     echo "REALITY URI:     ${CLIENT_DIR}/reality-${reality_domain}.uri"
   fi
-  if [[ -n "${xhttp_reality_domain}" ]]; then
-    echo "XHTTP+REALITY 域名: ${xhttp_reality_domain}"
-    echo "XHTTP+REALITY 客户端: ${CLIENT_DIR}/xhttp-reality-${xhttp_reality_domain}.yaml"
-    echo "XHTTP+REALITY URI: ${CLIENT_DIR}/xhttp-reality-${xhttp_reality_domain}.uri"
-    echo "XHTTP+REALITY 内部端口: 127.0.0.1:${xhttp_reality_state_port:-${XHTTP_REALITY_PORT}}"
-    xhttp_reality_vless_auth="$(jq -r 'if .xhttp_reality.decryption == null or .xhttp_reality.decryption == "none" then empty else .xhttp_reality.vless_auth // "mlkem" end' "${STATE_FILE}")"
-    if [[ -n "${xhttp_reality_vless_auth}" ]]; then
-      echo "XHTTP+REALITY VLESS 加密: 已启用（认证：${xhttp_reality_vless_auth}）"
-    else
-      echo "XHTTP+REALITY VLESS 加密: 未启用"
-    fi
-  fi
   if [[ -n "${anytls_domain}" ]]; then
     echo "AnyTLS 域名:     ${anytls_domain}"
     echo "AnyTLS 客户端:   ${CLIENT_DIR}/anytls-${anytls_domain}.yaml"
     echo "AnyTLS URI:      ${CLIENT_DIR}/anytls-${anytls_domain}.uri"
   fi
   echo "公网监听:        Nginx stream :443"
-  if [[ -n "${xhttp_domain}${reality_domain}${xhttp_reality_domain}" ]]; then
+  if [[ -n "${xhttp_domain}${reality_domain}" ]]; then
     echo "内部 HTTPS:      127.0.0.1:${NGINX_HTTPS_PORT}"
     echo "HTTPS 回落:      127.0.0.1:${NGINX_HTTPS_FALLBACK_PORT}"
     echo "Xray 服务:       ${XRAY_SERVICE_NAME}.service"
@@ -4202,17 +3595,17 @@ main() {
       INTERACTIVE=1
       choose_interactive_mode
     else
-      die "非交互运行必须提供 --mode all|xhttp|reality|xhttp-reality|anytls。"
+      die "非交互运行必须提供 --mode all|xhttp|reality|anytls。"
     fi
   elif [[ "${ACTION}" == "install" && -t 0 ]]; then
     INTERACTIVE=1
   fi
 
   case "${MODE}" in
-    all|xhttp|reality|xhttp-reality|anytls)
+    all|xhttp|reality|anytls)
       ;;
     *)
-      die "--mode 只能是 all、xhttp、reality、xhttp-reality 或 anytls。"
+      die "--mode 只能是 all、xhttp、reality 或 anytls。"
       ;;
   esac
   validate_ports
@@ -4227,9 +3620,6 @@ main() {
 
   if [[ "${MODE}" == "all" || "${MODE}" == "xhttp" ]]; then
     choose_xhttp_vless_encryption
-  fi
-  if [[ "${MODE}" == "all" || "${MODE}" == "xhttp-reality" ]]; then
-    choose_xhttp_reality_vless_encryption
   fi
 
   if [[ "${INTERACTIVE}" == "1" && -z "${CERT_EMAIL}" && -t 0 ]]; then
@@ -4254,7 +3644,6 @@ main() {
     all)
       prepare_xhttp_node
       prepare_reality_node
-      prepare_xhttp_reality_node
       prepare_anytls_node
       ;;
     xhttp)
@@ -4262,9 +3651,6 @@ main() {
       ;;
     reality)
       prepare_reality_node
-      ;;
-    xhttp-reality)
-      prepare_xhttp_reality_node
       ;;
     anytls)
       prepare_anytls_node
