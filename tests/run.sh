@@ -314,6 +314,46 @@ SCRIPT
   assert_eq 'custom-param' "$(cat "${args_file}")"
 }
 
+test_bbr_benchmark_helpers() {
+  (
+    local functions_file="${TMP_ROOT}/bbr-functions.sh"
+    local report_file="${TMP_ROOT}/bbr-benchmark.md"
+    awk '/^action=/{exit} {print}' "${ROOT_DIR}/scripts/bbr-network-tune.sh" >"${functions_file}"
+    # shellcheck disable=SC1090
+    source "${functions_file}"
+
+    assert_eq '+20.00%' "$(benchmark_change_pct 100 120)"
+    assert_eq '-25.00%' "$(benchmark_change_pct 100 75)"
+    assert_eq 'N/A' "$(benchmark_change_pct '' 75)"
+    benchmark_verdict 100 120 50 55 | grep -Fq '吞吐有提升'
+
+    export CPU_CORES=2
+    export MEM_TOTAL_MB=3392
+    export TARGET_HOST='223.5.5.5'
+    export TUNING_MODE='BDP 自动计算'
+    export TUNING_REASON='带宽 × RTT × 175%'
+    export BENCH_BASELINE_SOURCE='规划阶段实测'
+    export CC='bbr'
+    export QDISC='fq'
+    export RMEM_MB=16
+    export WMEM_MB=21
+    export TX_QUEUELEN=10000
+    export NETDEV_BACKLOG=16384
+    export SOMAXCONN=8192
+    export TCP_MAX_SYN_BACKLOG=8192
+    export BENCH_BEFORE_DOWN_MBPS=100
+    export BENCH_AFTER_DOWN_MBPS=120
+    export BENCH_BEFORE_UP_MBPS=50
+    export BENCH_AFTER_UP_MBPS=55
+    export BENCH_BEFORE_RTT_MS=160
+    export BENCH_AFTER_RTT_MS=158
+    write_benchmark_report "${report_file}"
+    assert_file_contains "${report_file}" '| 下载吞吐 | 100.00 Mbps | 120.00 Mbps | +20.00% |'
+    assert_file_contains "${report_file}" 'netdev_max_backlog：16384'
+    assert_file_contains "${report_file}" '吞吐有提升'
+  )
+}
+
 test_legacy_deploy_bbr_removed() {
   local output rc
   set +e
@@ -658,6 +698,7 @@ run_test 'kl install requires target' test_install_requires_target
 run_test 'kl install target routing' test_install_target_routing
 run_test 'kl install rejects legacy mode' test_install_rejects_legacy_mode
 run_test 'kl bbr target routing' test_bbr_target_routing
+run_test 'BBR benchmark helpers' test_bbr_benchmark_helpers
 run_test 'legacy deploy BBR removed' test_legacy_deploy_bbr_removed
 run_test 'kl uninstall requires target' test_uninstall_requires_target
 run_test 'kl uninstall target routing' test_uninstall_target_routing

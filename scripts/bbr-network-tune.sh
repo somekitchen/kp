@@ -30,6 +30,8 @@ UP_MBPS="${UP_MBPS:-auto}"
 TARGET_HOST="${TARGET_HOST:-223.5.5.5}"
 TARGET_RTT_MS="${TARGET_RTT_MS:-auto}"
 AUTO_SPEEDTEST="${AUTO_SPEEDTEST:-1}"
+AUTO_BENCHMARK="${AUTO_BENCHMARK:-${AUTO_SPEEDTEST}}"
+BENCHMARK_WAIT_SECONDS="${BENCHMARK_WAIT_SECONDS:-2}"
 BDP_HEADROOM_PCT="${BDP_HEADROOM_PCT:-175}"
 BDP_MIN_MB="${BDP_MIN_MB:-16}"
 SPEEDTEST_DOWN_BYTES="${SPEEDTEST_DOWN_BYTES:-50000000}"
@@ -44,6 +46,16 @@ WMEM_MB=32
 MEASURED_RTT_MS=""
 MEASURED_DOWN_MBPS=""
 MEASURED_UP_MBPS=""
+PLAN_RTT_MEASURED=0
+PLAN_DOWN_MEASURED=0
+PLAN_UP_MEASURED=0
+BENCH_BEFORE_RTT_MS=""
+BENCH_BEFORE_DOWN_MBPS=""
+BENCH_BEFORE_UP_MBPS=""
+BENCH_AFTER_RTT_MS=""
+BENCH_AFTER_DOWN_MBPS=""
+BENCH_AFTER_UP_MBPS=""
+BENCH_BASELINE_SOURCE=""
 TUNING_MODE=""
 TUNING_REASON=""
 
@@ -51,7 +63,7 @@ usage() {
   cat <<'EOF'
 用法：
   bbrv3-network-tune.sh plan      只检测并展示推荐参数，不修改系统
-  bbrv3-network-tune.sh apply     自动检测并应用调优
+  bbrv3-network-tune.sh apply     自动检测、应用调优并生成前后性能对比
   bbrv3-network-tune.sh status    查看当前状态
   bbrv3-network-tune.sh rollback  回滚最近一次调优
   bbrv3-network-tune.sh rollback /root/network-tuning-backups/某个目录
@@ -66,13 +78,16 @@ usage() {
   - 到 TARGET_HOST 的 RTT
   - 按 BDP 和内存上限计算 TCP 缓冲
   - 带宽或 RTT 检测失败时回退到内存分档策略
+  - apply 时执行前后短时测速，并生成 Markdown 性能报告
 
 常用环境变量：
   TARGET_HOST=223.5.5.5        RTT 检测目标，可换成实际业务目标
   TARGET_RTT_MS=160            手动指定 RTT，跳过 ping
   DOWN_MBPS=1000               手动指定下行带宽，跳过下载测速
   UP_MBPS=500                  手动指定上行带宽，跳过上传测速
-  AUTO_SPEEDTEST=0             禁止自动测速，配合手动带宽使用
+  AUTO_SPEEDTEST=0             禁止规划阶段自动测速
+  AUTO_BENCHMARK=1             apply 时执行前后对比，默认跟随 AUTO_SPEEDTEST
+  BENCHMARK_WAIT_SECONDS=2     应用参数后等待多少秒再测速
   TCP_BUFFER_MB=32             手动锁定收发缓冲上限，跳过 BDP 计算
   BDP_HEADROOM_PCT=175         BDP 安全余量，默认 175%
   TX_QUEUELEN=10000            手动指定发送队列长度
@@ -238,6 +253,8 @@ preflight_features() {
   done
   [[ "$PORT_RANGE" =~ ^[0-9]+[[:space:]]+[0-9]+$ ]] || die "PORT_RANGE 格式应为 '起始端口 结束端口'"
   [[ "$AUTO_SPEEDTEST" == "0" || "$AUTO_SPEEDTEST" == "1" ]] || die "AUTO_SPEEDTEST 只能是 0 或 1"
+  [[ "$AUTO_BENCHMARK" == "0" || "$AUTO_BENCHMARK" == "1" ]] || die "AUTO_BENCHMARK 只能是 0 或 1"
+  [[ "$BENCHMARK_WAIT_SECONDS" =~ ^[0-9]+$ ]] || die "BENCHMARK_WAIT_SECONDS 必须是非负整数"
   [[ "$TCP_FASTOPEN" -le 3 ]] || die "TCP_FASTOPEN 不能大于 3"
   [[ "$TCP_ECN" -le 2 ]] || die "TCP_ECN 不能大于 2"
   [[ "$TCP_MTU_PROBING" -le 2 ]] || die "TCP_MTU_PROBING 不能大于 2"
@@ -305,6 +322,9 @@ calc_bdp_mb() {
 
 prepare_tuning_plan() {
   local rtt down up rmem_target wmem_target manual_cap
+  PLAN_RTT_MEASURED=0
+  PLAN_DOWN_MEASURED=0
+  PLAN_UP_MEASURED=0
   detect_host_profile
   preflight_features
 
@@ -326,11 +346,13 @@ prepare_tuning_plan() {
     return 0
   fi
   MEASURED_RTT_MS="$rtt"
+  PLAN_RTT_MEASURED=1
 
   if [[ "$DOWN_MBPS" != "auto" ]]; then
     down="$DOWN_MBPS"
   elif [[ "$AUTO_SPEEDTEST" == "1" ]]; then
     down=$(measure_download_mbps || true)
+    is_positive_number "$down" && PLAN_DOWN_MEASURED=1
   else
     down=""
   fi
@@ -339,6 +361,7 @@ prepare_tuning_plan() {
     up="$UP_MBPS"
   elif [[ "$AUTO_SPEEDTEST" == "1" ]]; then
     up=$(measure_upload_mbps || true)
+    is_positive_number "$up" && PLAN_UP_MEASURED=1
   else
     up=""
   fi
@@ -382,6 +405,151 @@ print_tuning_plan() {
   printf '%-28s %s\n' 'somaxconn' "$SOMAXCONN"
   printf '%-28s %s\n' 'tcp_max_syn_backlog' "$TCP_MAX_SYN_BACKLOG"
 }
+
+benchmark_value() {
+  if is_positive_number "${1:-}"; then
+    printf '%.2f' "$1"
+  else
+    printf 'N/A'
+  fi
+}
+
+benchmark_change_pct() {
+  local before="${1:-}" after="${2:-}"
+  if ! is_positive_number "$before" || ! is_positive_number "$after"; then
+    printf 'N/A'
+    return
+  fi
+  awk -v before="$before" -v after="$after" 'BEGIN {
+    printf "%+.2f%%", (after - before) * 100 / before
+  }'
+}
+
+benchmark_verdict() {
+  local bd="$1" ad="$2" bu="$3" au="$4"
+  if ! is_positive_number "$bd" || ! is_positive_number "$ad" \
+    || ! is_positive_number "$bu" || ! is_positive_number "$au"; then
+    printf '本轮测速样本不足，无法判断吞吐变化。'
+    return
+  fi
+  awk -v bd="$bd" -v ad="$ad" -v bu="$bu" -v au="$au" 'BEGIN {
+    down = (ad - bd) * 100 / bd;
+    up = (au - bu) * 100 / bu;
+    if ((down >= 5 && up >= -2) || (up >= 5 && down >= -2)) {
+      printf "吞吐有提升（下载 %+.1f%%，上传 %+.1f%%）。", down, up;
+    } else if (down <= -5 || up <= -5) {
+      printf "本轮吞吐下降（下载 %+.1f%%，上传 %+.1f%%）。", down, up;
+    } else {
+      printf "吞吐基本持平（下载 %+.1f%%，上传 %+.1f%%）。", down, up;
+    }
+  }'
+}
+
+capture_baseline_benchmark() {
+  local down="" up="" rtt=""
+
+  BENCH_BASELINE_SOURCE="规划阶段实测"
+  if [[ "$PLAN_RTT_MEASURED" == "1" ]]; then
+    BENCH_BEFORE_RTT_MS="$MEASURED_RTT_MS"
+  else
+    BENCH_BASELINE_SOURCE="apply 前补充实测"
+    rtt=$(measure_rtt_ms || true)
+    BENCH_BEFORE_RTT_MS="$rtt"
+  fi
+
+  if [[ "$PLAN_DOWN_MEASURED" == "1" && "$PLAN_UP_MEASURED" == "1" ]]; then
+    BENCH_BEFORE_DOWN_MBPS="$MEASURED_DOWN_MBPS"
+    BENCH_BEFORE_UP_MBPS="$MEASURED_UP_MBPS"
+  else
+    BENCH_BASELINE_SOURCE="apply 前补充实测"
+    log "执行应用前性能测速..."
+    down=$(measure_download_mbps || true)
+    up=$(measure_upload_mbps || true)
+    BENCH_BEFORE_DOWN_MBPS="$down"
+    BENCH_BEFORE_UP_MBPS="$up"
+  fi
+
+  log "基线来源：$BENCH_BASELINE_SOURCE"
+}
+
+capture_after_benchmark() {
+  log "等待 ${BENCHMARK_WAIT_SECONDS}s 后执行应用后性能测速..."
+  sleep "$BENCHMARK_WAIT_SECONDS"
+  BENCH_AFTER_DOWN_MBPS=$(measure_download_mbps || true)
+  BENCH_AFTER_UP_MBPS=$(measure_upload_mbps || true)
+  BENCH_AFTER_RTT_MS=$(measure_rtt_ms || true)
+}
+
+print_benchmark_comparison() {
+  local down_change up_change rtt_change verdict
+  down_change=$(benchmark_change_pct "$BENCH_BEFORE_DOWN_MBPS" "$BENCH_AFTER_DOWN_MBPS")
+  up_change=$(benchmark_change_pct "$BENCH_BEFORE_UP_MBPS" "$BENCH_AFTER_UP_MBPS")
+  rtt_change=$(benchmark_change_pct "$BENCH_BEFORE_RTT_MS" "$BENCH_AFTER_RTT_MS")
+  verdict=$(benchmark_verdict "$BENCH_BEFORE_DOWN_MBPS" "$BENCH_AFTER_DOWN_MBPS" \
+    "$BENCH_BEFORE_UP_MBPS" "$BENCH_AFTER_UP_MBPS")
+
+  printf '\n=== 性能对比 ===\n'
+  printf '%-18s %14s %14s %12s\n' '指标' '应用前' '应用后' '变化'
+  printf '%-18s %14s %14s %12s\n' '下载吞吐(Mbps)' \
+    "$(benchmark_value "$BENCH_BEFORE_DOWN_MBPS")" \
+    "$(benchmark_value "$BENCH_AFTER_DOWN_MBPS")" "$down_change"
+  printf '%-18s %14s %14s %12s\n' '上传吞吐(Mbps)' \
+    "$(benchmark_value "$BENCH_BEFORE_UP_MBPS")" \
+    "$(benchmark_value "$BENCH_AFTER_UP_MBPS")" "$up_change"
+  printf '%-18s %14s %14s %12s\n' "RTT(${TARGET_HOST})" \
+    "$(benchmark_value "$BENCH_BEFORE_RTT_MS")" \
+    "$(benchmark_value "$BENCH_AFTER_RTT_MS")" "$rtt_change"
+  printf '结论：%s\n' "$verdict"
+  printf '说明：单轮短时测速仅用于观察趋势，不能替代多轮 A/B 压测。\n'
+}
+
+write_benchmark_report() {
+  local report_file="$1"
+  local down_change up_change rtt_change verdict timestamp
+  timestamp=$(date '+%Y-%m-%d %H:%M:%S %Z')
+  down_change=$(benchmark_change_pct "$BENCH_BEFORE_DOWN_MBPS" "$BENCH_AFTER_DOWN_MBPS")
+  up_change=$(benchmark_change_pct "$BENCH_BEFORE_UP_MBPS" "$BENCH_AFTER_UP_MBPS")
+  rtt_change=$(benchmark_change_pct "$BENCH_BEFORE_RTT_MS" "$BENCH_AFTER_RTT_MS")
+  verdict=$(benchmark_verdict "$BENCH_BEFORE_DOWN_MBPS" "$BENCH_AFTER_DOWN_MBPS" \
+    "$BENCH_BEFORE_UP_MBPS" "$BENCH_AFTER_UP_MBPS")
+
+  cat > "$report_file" <<EOF
+# BBR 网络调优性能对比报告
+
+- 时间：$timestamp
+- 主机：$(hostname 2>/dev/null || printf 'unknown')
+- 内核：$(uname -r 2>/dev/null || printf 'unknown')
+- CPU：$CPU_CORES 核
+- 内存：$MEM_TOTAL_MB MB
+- RTT 目标：$TARGET_HOST
+- 测速数据量：下载 ${SPEEDTEST_DOWN_BYTES} bytes / 上传 ${SPEEDTEST_UP_BYTES} bytes
+- 调优模式：$TUNING_MODE
+- 调优原因：$TUNING_REASON
+- 基线来源：$BENCH_BASELINE_SOURCE
+- 拥塞控制 / 队列：$CC / $QDISC
+- TCP rmem/wmem 上限：$RMEM_MB MB / $WMEM_MB MB
+- txqueuelen：$TX_QUEUELEN
+- netdev_max_backlog：$NETDEV_BACKLOG
+- somaxconn：$SOMAXCONN
+- tcp_max_syn_backlog：$TCP_MAX_SYN_BACKLOG
+
+## 测速结果
+
+| 指标 | 应用前 | 应用后 | 变化 |
+| --- | ---: | ---: | ---: |
+| 下载吞吐 | $(benchmark_value "$BENCH_BEFORE_DOWN_MBPS") Mbps | $(benchmark_value "$BENCH_AFTER_DOWN_MBPS") Mbps | $down_change |
+| 上传吞吐 | $(benchmark_value "$BENCH_BEFORE_UP_MBPS") Mbps | $(benchmark_value "$BENCH_AFTER_UP_MBPS") Mbps | $up_change |
+| RTT | $(benchmark_value "$BENCH_BEFORE_RTT_MS") ms | $(benchmark_value "$BENCH_AFTER_RTT_MS") ms | $rtt_change |
+
+## 结论
+
+$verdict
+
+> 本报告使用单轮 Cloudflare 短时测速，结果易受节点、缓存、机器负载和线路波动影响，仅用于观察趋势。
+EOF
+  chmod 0600 "$report_file"
+}
+
 
 backup_sysctl_values() {
   local backup_dir="$1"
@@ -561,7 +729,7 @@ EOF
 }
 
 apply_tuning() {
-  local backup_dir iface
+  local backup_dir iface benchmark_report
 
   require_root apply
   require_linux
@@ -585,6 +753,10 @@ apply_tuning() {
   log ""
   log "备份目录：$backup_dir"
 
+  if [[ "$AUTO_BENCHMARK" == "1" ]]; then
+    capture_baseline_benchmark
+  fi
+
   write_sysctl_config "$RMEM_MB" "$WMEM_MB"
   write_helper
   write_service
@@ -601,6 +773,17 @@ apply_tuning() {
 
   log "调优已应用并持久化。"
   log "回滚命令：bash $backup_dir/rollback.sh"
+
+  if [[ "$AUTO_BENCHMARK" == "1" ]]; then
+    capture_after_benchmark
+    benchmark_report="$backup_dir/benchmark.md"
+    write_benchmark_report "$benchmark_report"
+    print_benchmark_comparison
+    log "性能报告：$benchmark_report"
+  else
+    log "已跳过前后性能对比（AUTO_BENCHMARK=0）。"
+  fi
+
   printf '\n'
   status_tuning
 }
