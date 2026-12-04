@@ -1,0 +1,669 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+# Adaptive BBR/fq tuning for Debian/Ubuntu VPS proxy servers.
+# The profile is intentionally balanced; it does not use the project's extreme settings.
+
+CONFIG_FILE="${CONFIG_FILE:-/etc/sysctl.d/99-zz-bbrv3-optimized.conf}"
+SERVICE_FILE="${SERVICE_FILE:-/etc/systemd/system/bbrv3-network-tune.service}"
+HELPER_FILE="${HELPER_FILE:-/usr/local/sbin/bbrv3-network-tune}"
+BACKUP_ROOT="${BACKUP_ROOT:-/root/network-tuning-backups}"
+
+QDISC="${QDISC:-fq}"
+CC="${CC:-bbr}"
+TX_QUEUELEN="${TX_QUEUELEN:-auto}"
+NETDEV_BACKLOG="${NETDEV_BACKLOG:-auto}"
+SOMAXCONN="${SOMAXCONN:-auto}"
+TCP_MAX_SYN_BACKLOG="${TCP_MAX_SYN_BACKLOG:-auto}"
+PORT_RANGE="${PORT_RANGE:-10000 65535}"
+NOTSENT_LOWAT="${NOTSENT_LOWAT:-262144}"
+TCP_LIMIT_OUTPUT="${TCP_LIMIT_OUTPUT:-4194304}"
+TCP_FASTOPEN="${TCP_FASTOPEN:-3}"
+TCP_MTU_PROBING="${TCP_MTU_PROBING:-1}"
+TCP_ECN="${TCP_ECN:-2}"
+
+# AUTO mode measures bandwidth and RTT. TCP_BUFFER_MB can override both sides.
+TCP_BUFFER_MB="${TCP_BUFFER_MB:-auto}"
+DOWN_MBPS="${DOWN_MBPS:-auto}"
+UP_MBPS="${UP_MBPS:-auto}"
+TARGET_HOST="${TARGET_HOST:-223.5.5.5}"
+TARGET_RTT_MS="${TARGET_RTT_MS:-auto}"
+AUTO_SPEEDTEST="${AUTO_SPEEDTEST:-1}"
+BDP_HEADROOM_PCT="${BDP_HEADROOM_PCT:-175}"
+BDP_MIN_MB="${BDP_MIN_MB:-16}"
+SPEEDTEST_DOWN_BYTES="${SPEEDTEST_DOWN_BYTES:-50000000}"
+SPEEDTEST_UP_BYTES="${SPEEDTEST_UP_BYTES:-20000000}"
+SPEEDTEST_MAX_TIME="${SPEEDTEST_MAX_TIME:-40}"
+
+CPU_CORES=1
+MEM_TOTAL_MB=0
+MEMORY_CAP_MB=32
+RMEM_MB=32
+WMEM_MB=32
+MEASURED_RTT_MS=""
+MEASURED_DOWN_MBPS=""
+MEASURED_UP_MBPS=""
+TUNING_MODE=""
+TUNING_REASON=""
+
+usage() {
+  cat <<'EOF'
+用法：
+  bbrv3-network-tune.sh plan      只检测并展示推荐参数，不修改系统
+  bbrv3-network-tune.sh apply     自动检测并应用调优
+  bbrv3-network-tune.sh status    查看当前状态
+  bbrv3-network-tune.sh rollback  回滚最近一次调优
+  bbrv3-network-tune.sh rollback /root/network-tuning-backups/某个目录
+  bbrv3-network-tune.sh --help
+
+自动检测：
+  - CPU 核心数和内存容量
+  - 默认路由出口网卡
+  - BBR 拥塞控制算法支持
+  - fq 队列算法支持
+  - Cloudflare 短时上下行带宽
+  - 到 TARGET_HOST 的 RTT
+  - 按 BDP 和内存上限计算 TCP 缓冲
+  - 带宽或 RTT 检测失败时回退到内存分档策略
+
+常用环境变量：
+  TARGET_HOST=223.5.5.5        RTT 检测目标，可换成实际业务目标
+  TARGET_RTT_MS=160            手动指定 RTT，跳过 ping
+  DOWN_MBPS=1000               手动指定下行带宽，跳过下载测速
+  UP_MBPS=500                  手动指定上行带宽，跳过上传测速
+  AUTO_SPEEDTEST=0             禁止自动测速，配合手动带宽使用
+  TCP_BUFFER_MB=32             手动锁定收发缓冲上限，跳过 BDP 计算
+  BDP_HEADROOM_PCT=175         BDP 安全余量，默认 175%
+  TX_QUEUELEN=10000            手动指定发送队列长度
+  QDISC=fq                     手动指定队列算法
+  CC=bbr                       手动指定拥塞控制算法
+
+内存回退策略（测速或 RTT 不可用时）：
+  < 1 GB：16 MB
+  < 2 GB：24 MB
+  >= 2 GB：32 MB
+
+内存硬上限（BDP 计算结果也受此限制）：
+  < 1 GB：16 MB
+  < 2 GB：32 MB
+  < 8 GB：64 MB
+  >= 8 GB：128 MB
+EOF
+}
+
+log() { printf '%s\n' "$*"; }
+die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+
+is_number() {
+  [[ "${1:-}" =~ ^[0-9]+([.][0-9]+)?$ ]]
+}
+
+is_positive_number() {
+  is_number "${1:-}" && awk -v n="$1" 'BEGIN {exit !(n > 0)}'
+}
+
+clamp_int() {
+  local value="$1" min="$2" max="$3"
+  (( value < min )) && value="$min"
+  (( value > max )) && value="$max"
+  printf '%s\n' "$value"
+}
+
+ceil_int() {
+  awk -v value="$1" 'BEGIN {printf "%.0f\n", int(value + 0.999999)}'
+}
+
+require_root() {
+  [[ "$(id -u)" -eq 0 ]] || die "请使用 root 运行：sudo bash $0 ${1:-apply}"
+}
+
+require_linux() {
+  [[ "$(uname -s)" == "Linux" ]] || die "此脚本只支持 Linux"
+  command -v sysctl >/dev/null 2>&1 || die "缺少 sysctl"
+  command -v ip >/dev/null 2>&1 || die "缺少 iproute2"
+  command -v tc >/dev/null 2>&1 || die "缺少 tc"
+  command -v systemctl >/dev/null 2>&1 || die "缺少 systemd"
+  command -v awk >/dev/null 2>&1 || die "缺少 awk"
+}
+
+detect_host_profile() {
+  local mem_kb fallback_mb
+
+  CPU_CORES=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || printf '1')
+  [[ "$CPU_CORES" =~ ^[0-9]+$ ]] && (( CPU_CORES > 0 )) || CPU_CORES=1
+
+  mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || true)
+  if [[ "$mem_kb" =~ ^[0-9]+$ ]]; then
+    MEM_TOTAL_MB=$((mem_kb / 1024))
+  else
+    MEM_TOTAL_MB=0
+  fi
+
+  if (( MEM_TOTAL_MB < 1024 )); then
+    MEMORY_CAP_MB=16
+    fallback_mb=16
+  elif (( MEM_TOTAL_MB < 2048 )); then
+    MEMORY_CAP_MB=32
+    fallback_mb=24
+  elif (( MEM_TOTAL_MB < 8192 )); then
+    MEMORY_CAP_MB=64
+    fallback_mb=32
+  else
+    MEMORY_CAP_MB=128
+    fallback_mb=64
+  fi
+
+  FALLBACK_BUFFER_MB="${FALLBACK_BUFFER_MB:-$fallback_mb}"
+
+  if [[ "$TX_QUEUELEN" == "auto" ]]; then
+    TX_QUEUELEN=$(clamp_int $((CPU_CORES * 5000)) 5000 20000)
+  fi
+  if [[ "$NETDEV_BACKLOG" == "auto" ]]; then
+    NETDEV_BACKLOG=$(clamp_int $((CPU_CORES * 8192)) 8192 65536)
+  fi
+  if [[ "$SOMAXCONN" == "auto" ]]; then
+    SOMAXCONN=$(clamp_int $((CPU_CORES * 4096)) 8192 16384)
+  fi
+  if [[ "$TCP_MAX_SYN_BACKLOG" == "auto" ]]; then
+    TCP_MAX_SYN_BACKLOG=$(clamp_int $((CPU_CORES * 4096)) 8192 32768)
+  fi
+}
+
+get_default_interfaces() {
+  {
+    ip -o route show default 2>/dev/null || true
+    ip -o -6 route show default 2>/dev/null || true
+  } | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") print $(i + 1)}' | sort -u
+}
+
+preflight_features() {
+  local available
+
+  if ! get_default_interfaces | grep -q .; then
+    die "未找到默认路由出口网卡"
+  fi
+
+  command -v modprobe >/dev/null 2>&1 || die "缺少 modprobe，无法检查内核模块"
+  [[ "$QDISC" =~ ^[A-Za-z0-9_]+$ ]] || die "QDISC 名称不合法：$QDISC"
+  [[ "$CC" =~ ^[A-Za-z0-9_]+$ ]] || die "CC 名称不合法：$CC"
+
+  if [[ "$CC" == "bbr" ]]; then
+    modprobe tcp_bbr >/dev/null 2>&1 || true
+  fi
+  available=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)
+  if ! printf '%s\n' "$available" | tr ' ' '\n' | grep -qx "$CC"; then
+    die "当前内核不支持或无法加载拥塞控制算法 $CC，已停止，未修改任何配置"
+  fi
+
+  if ! modprobe "sch_$QDISC" >/dev/null 2>&1; then
+    builtin_file="/lib/modules/$(uname -r)/modules.builtin"
+    if ! grep -qw "sch_$QDISC" /proc/modules 2>/dev/null       && ! { [[ -r "$builtin_file" ]] && grep -qE "/sch_${QDISC}\.ko$" "$builtin_file"; }; then
+      die "当前内核不支持或无法加载队列算法 $QDISC，已停止，未修改任何配置"
+    fi
+  fi
+
+  for key in \
+    net.core.default_qdisc \
+    net.ipv4.tcp_congestion_control \
+    net.core.rmem_max \
+    net.core.wmem_max \
+    net.ipv4.tcp_rmem \
+    net.ipv4.tcp_wmem \
+    net.ipv4.tcp_limit_output_bytes \
+    net.ipv4.tcp_slow_start_after_idle \
+    net.ipv4.tcp_notsent_lowat \
+    net.ipv4.tcp_fastopen \
+    net.ipv4.tcp_ecn \
+    net.ipv4.tcp_mtu_probing \
+    net.core.netdev_max_backlog \
+    net.core.somaxconn \
+    net.ipv4.tcp_max_syn_backlog \
+    net.ipv4.ip_local_port_range; do
+    sysctl -n "$key" >/dev/null 2>&1 || die "当前内核缺少 sysctl 参数：$key"
+  done
+
+  is_positive_number "$TX_QUEUELEN" || die "TX_QUEUELEN 必须是正整数"
+  is_positive_number "$NETDEV_BACKLOG" || die "NETDEV_BACKLOG 必须是正整数"
+  is_positive_number "$SOMAXCONN" || die "SOMAXCONN 必须是正整数"
+  is_positive_number "$TCP_MAX_SYN_BACKLOG" || die "TCP_MAX_SYN_BACKLOG 必须是正整数"
+  is_positive_number "$BDP_HEADROOM_PCT" || die "BDP_HEADROOM_PCT 必须是正数"
+  is_positive_number "$BDP_MIN_MB" || die "BDP_MIN_MB 必须是正数"
+  is_positive_number "$FALLBACK_BUFFER_MB" || die "FALLBACK_BUFFER_MB 必须是正数"
+
+  local numeric_name numeric_value
+  for numeric_name in     NOTSENT_LOWAT TCP_LIMIT_OUTPUT TCP_FASTOPEN TCP_MTU_PROBING TCP_ECN     SPEEDTEST_DOWN_BYTES SPEEDTEST_UP_BYTES SPEEDTEST_MAX_TIME; do
+    numeric_value="${!numeric_name}"
+    [[ "$numeric_value" =~ ^[0-9]+$ ]] || die "$numeric_name 必须是非负整数"
+  done
+  [[ "$PORT_RANGE" =~ ^[0-9]+[[:space:]]+[0-9]+$ ]] || die "PORT_RANGE 格式应为 '起始端口 结束端口'"
+  [[ "$AUTO_SPEEDTEST" == "0" || "$AUTO_SPEEDTEST" == "1" ]] || die "AUTO_SPEEDTEST 只能是 0 或 1"
+  [[ "$TCP_FASTOPEN" -le 3 ]] || die "TCP_FASTOPEN 不能大于 3"
+  [[ "$TCP_ECN" -le 2 ]] || die "TCP_ECN 不能大于 2"
+  [[ "$TCP_MTU_PROBING" -le 2 ]] || die "TCP_MTU_PROBING 不能大于 2"
+  is_positive_number "$SPEEDTEST_DOWN_BYTES" || die "SPEEDTEST_DOWN_BYTES 必须大于 0"
+  is_positive_number "$SPEEDTEST_UP_BYTES" || die "SPEEDTEST_UP_BYTES 必须大于 0"
+  is_positive_number "$SPEEDTEST_MAX_TIME" || die "SPEEDTEST_MAX_TIME 必须大于 0"
+
+  if [[ "$TCP_BUFFER_MB" != "auto" ]]; then
+    is_positive_number "$TCP_BUFFER_MB" || die "TCP_BUFFER_MB 必须是正整数或 auto"
+  fi
+  if [[ "$DOWN_MBPS" != "auto" ]]; then
+    is_positive_number "$DOWN_MBPS" || die "DOWN_MBPS 必须是正数或 auto"
+  fi
+  if [[ "$UP_MBPS" != "auto" ]]; then
+    is_positive_number "$UP_MBPS" || die "UP_MBPS 必须是正数或 auto"
+  fi
+  if [[ "$TARGET_RTT_MS" != "auto" ]]; then
+    is_positive_number "$TARGET_RTT_MS" || die "TARGET_RTT_MS 必须是正数或 auto"
+  fi
+}
+
+measure_download_mbps() {
+  local speed
+  command -v curl >/dev/null 2>&1 || return 1
+  speed=$(curl -L --max-time "$SPEEDTEST_MAX_TIME" -sS -o /dev/null \
+    -w '%{speed_download}' \
+    "https://speed.cloudflare.com/__down?bytes=${SPEEDTEST_DOWN_BYTES}&cache=$(date +%s)" 2>/dev/null) || return 1
+  awk -v bps="$speed" 'BEGIN {if (bps <= 0) exit 1; printf "%.2f\n", bps * 8 / 1000000}'
+}
+
+measure_upload_mbps() {
+  local speed
+  command -v curl >/dev/null 2>&1 || return 1
+  speed=$(head -c "$SPEEDTEST_UP_BYTES" /dev/zero | \
+    curl --max-time "$SPEEDTEST_MAX_TIME" -sS -o /dev/null \
+      -X POST -H 'Content-Type: application/octet-stream' --data-binary @- \
+      -w '%{speed_upload}' \
+      "https://speed.cloudflare.com/__up?cache=$(date +%s)" 2>/dev/null) || return 1
+  awk -v bps="$speed" 'BEGIN {if (bps <= 0) exit 1; printf "%.2f\n", bps * 8 / 1000000}'
+}
+
+measure_rtt_ms() {
+  local output avg
+  if [[ "$TARGET_RTT_MS" != "auto" ]]; then
+    printf '%s\n' "$TARGET_RTT_MS"
+    return 0
+  fi
+  command -v ping >/dev/null 2>&1 || return 1
+  output=$(ping -c 3 -W 1 "$TARGET_HOST" 2>/dev/null) || return 1
+  avg=$(printf '%s\n' "$output" | awk -F'=' '
+    /rtt min\/avg\/max\/mdev/ {gsub(/ /, "", $2); split($2, a, "/"); print a[2]; exit}
+  ')
+  [[ -n "$avg" ]] || return 1
+  printf '%s\n' "$avg"
+}
+
+calc_bdp_mb() {
+  local mbps="$1" rtt_ms="$2" headroom="$3"
+  awk -v mbps="$mbps" -v rtt="$rtt_ms" -v pct="$headroom" 'BEGIN {
+    bdp = mbps * rtt / 8000;
+    target = bdp * pct / 100;
+    printf "%.0f\n", int(target + 0.999999);
+  }'
+}
+
+prepare_tuning_plan() {
+  local rtt down up rmem_target wmem_target manual_cap
+  detect_host_profile
+  preflight_features
+
+  if [[ "$TCP_BUFFER_MB" != "auto" ]]; then
+    manual_cap=$(ceil_int "$TCP_BUFFER_MB")
+    (( manual_cap <= 128 )) || die "TCP_BUFFER_MB 不能超过 128 MB"
+    RMEM_MB="$manual_cap"
+    WMEM_MB="$manual_cap"
+    TUNING_MODE="手动缓冲上限"
+    TUNING_REASON="TCP_BUFFER_MB=$manual_cap"
+    return 0
+  fi
+
+  if ! rtt=$(measure_rtt_ms); then
+    RMEM_MB="$FALLBACK_BUFFER_MB"
+    WMEM_MB="$FALLBACK_BUFFER_MB"
+    TUNING_MODE="内存回退"
+    TUNING_REASON="RTT 检测失败（目标 $TARGET_HOST）"
+    return 0
+  fi
+  MEASURED_RTT_MS="$rtt"
+
+  if [[ "$DOWN_MBPS" != "auto" ]]; then
+    down="$DOWN_MBPS"
+  elif [[ "$AUTO_SPEEDTEST" == "1" ]]; then
+    down=$(measure_download_mbps || true)
+  else
+    down=""
+  fi
+
+  if [[ "$UP_MBPS" != "auto" ]]; then
+    up="$UP_MBPS"
+  elif [[ "$AUTO_SPEEDTEST" == "1" ]]; then
+    up=$(measure_upload_mbps || true)
+  else
+    up=""
+  fi
+
+  is_positive_number "$down" && MEASURED_DOWN_MBPS="$down"
+  is_positive_number "$up" && MEASURED_UP_MBPS="$up"
+  if ! is_positive_number "$down" || ! is_positive_number "$up"; then
+    RMEM_MB="$FALLBACK_BUFFER_MB"
+    WMEM_MB="$FALLBACK_BUFFER_MB"
+    TUNING_MODE="内存回退"
+    TUNING_REASON="上下行带宽检测不完整"
+    return 0
+  fi
+  rmem_target=$(calc_bdp_mb "$down" "$rtt" "$BDP_HEADROOM_PCT")
+  wmem_target=$(calc_bdp_mb "$up" "$rtt" "$BDP_HEADROOM_PCT")
+  RMEM_MB=$(clamp_int "$rmem_target" "$(ceil_int "$BDP_MIN_MB")" "$MEMORY_CAP_MB")
+  WMEM_MB=$(clamp_int "$wmem_target" "$(ceil_int "$BDP_MIN_MB")" "$MEMORY_CAP_MB")
+  TUNING_MODE="BDP 自动计算"
+  TUNING_REASON="带宽 × RTT × ${BDP_HEADROOM_PCT}%"
+}
+
+print_tuning_plan() {
+  printf '=== 机器配置 ===\n'
+  printf '%-28s %s\n' 'CPU 核心数' "$CPU_CORES"
+  printf '%-28s %s MB\n' '内存' "$MEM_TOTAL_MB"
+  printf '%-28s %s MB\n' 'BDP 内存硬上限' "$MEMORY_CAP_MB"
+
+  printf '\n=== 线路检测 ===\n'
+  printf '%-28s %s\n' '模式' "$TUNING_MODE"
+  printf '%-28s %s\n' '原因' "$TUNING_REASON"
+  printf '%-28s %s\n' 'RTT 目标' "$TARGET_HOST"
+  printf '%-28s %s\n' 'RTT' "${MEASURED_RTT_MS:-未使用/不可用} ms"
+  printf '%-28s %s\n' '下行带宽' "${MEASURED_DOWN_MBPS:-未使用/不可用} Mbps"
+  printf '%-28s %s\n' '上行带宽' "${MEASURED_UP_MBPS:-未使用/不可用} Mbps"
+
+  printf '\n=== 推荐参数 ===\n'
+  printf '%-28s %s / %s MB\n' 'TCP rmem/wmem 上限' "$RMEM_MB" "$WMEM_MB"
+  printf '%-28s %s\n' '拥塞控制 / 队列' "$CC / $QDISC"
+  printf '%-28s %s\n' 'txqueuelen' "$TX_QUEUELEN"
+  printf '%-28s %s\n' 'netdev_max_backlog' "$NETDEV_BACKLOG"
+  printf '%-28s %s\n' 'somaxconn' "$SOMAXCONN"
+  printf '%-28s %s\n' 'tcp_max_syn_backlog' "$TCP_MAX_SYN_BACKLOG"
+}
+
+backup_sysctl_values() {
+  local backup_dir="$1"
+  local key value
+  : > "$backup_dir/before-sysctl.tsv"
+
+  for key in \
+    net.core.default_qdisc \
+    net.ipv4.tcp_congestion_control \
+    net.core.rmem_max \
+    net.core.wmem_max \
+    net.ipv4.tcp_rmem \
+    net.ipv4.tcp_wmem \
+    net.ipv4.tcp_limit_output_bytes \
+    net.ipv4.tcp_slow_start_after_idle \
+    net.ipv4.tcp_notsent_lowat \
+    net.ipv4.tcp_fastopen \
+    net.ipv4.tcp_ecn \
+    net.ipv4.tcp_mtu_probing \
+    net.core.netdev_max_backlog \
+    net.core.somaxconn \
+    net.ipv4.tcp_max_syn_backlog \
+    net.ipv4.ip_local_port_range; do
+    value=$(sysctl -n "$key" 2>/dev/null | tr '\n' ' ' | tr -s '[:space:]' ' ' || true)
+    printf '%s\t%s\n' "$key" "${value% }" >> "$backup_dir/before-sysctl.tsv"
+  done
+}
+
+backup_interface_state() {
+  local backup_dir="$1"
+  local iface qdisc qlen
+  : > "$backup_dir/before-links.tsv"
+
+  while IFS= read -r iface; do
+    [[ -n "$iface" ]] || continue
+    qdisc=$(tc qdisc show dev "$iface" 2>/dev/null | awk '/^qdisc/ {print $2; exit}')
+    qlen=$(cat "/sys/class/net/$iface/tx_queue_len" 2>/dev/null || printf '1000')
+    printf '%s\t%s\t%s\n' "$iface" "${qdisc:-pfifo_fast}" "$qlen" >> "$backup_dir/before-links.tsv"
+  done < <(get_default_interfaces)
+}
+
+write_rollback_script() {
+  local backup_dir="$1"
+
+  cat > "$backup_dir/rollback.sh" <<'ROLLBACK'
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_FILE="__CONFIG_FILE__"
+SERVICE_FILE="__SERVICE_FILE__"
+HELPER_FILE="__HELPER_FILE__"
+backup_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+
+systemctl disable --now bbrv3-network-tune.service >/dev/null 2>&1 || true
+rm -f "$CONFIG_FILE" "$SERVICE_FILE" "$HELPER_FILE"
+
+if [[ -f "$backup_dir/original-config" ]]; then
+  install -m 0644 "$backup_dir/original-config" "$CONFIG_FILE"
+fi
+
+systemctl daemon-reload >/dev/null 2>&1 || true
+sysctl --system >/dev/null 2>&1 || true
+
+if [[ -f "$backup_dir/before-sysctl.tsv" ]]; then
+  while IFS=$'\t' read -r key value; do
+    [[ -n "$key" ]] || continue
+    sysctl -w "$key=$value" >/dev/null 2>&1 || true
+  done < "$backup_dir/before-sysctl.tsv"
+fi
+
+if [[ -f "$backup_dir/before-links.tsv" ]]; then
+  while IFS=$'\t' read -r iface qdisc qlen; do
+    [[ -n "$iface" ]] || continue
+    if [[ -n "$qdisc" && "$qdisc" != "noqueue" ]]; then
+      tc qdisc replace dev "$iface" root "$qdisc" >/dev/null 2>&1 || true
+    fi
+    [[ -n "$qlen" ]] && ip link set dev "$iface" txqueuelen "$qlen" >/dev/null 2>&1 || true
+  done < "$backup_dir/before-links.tsv"
+fi
+
+echo "回滚完成：$backup_dir"
+ROLLBACK
+  sed -i "s|__CONFIG_FILE__|$CONFIG_FILE|g; s|__SERVICE_FILE__|$SERVICE_FILE|g; s|__HELPER_FILE__|$HELPER_FILE|g" "$backup_dir/rollback.sh"
+
+  chmod 0700 "$backup_dir/rollback.sh"
+}
+
+write_helper() {
+  local tmp
+  tmp=$(mktemp)
+  cat > "$tmp" <<'HELPER'
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Managed by bbrv3-network-tune.sh
+modprobe sch___QDISC__ 2>/dev/null || true
+
+for ((i = 0; i < 30; i++)); do
+  ip route show default 2>/dev/null | grep -q '^default' && break
+  sleep 1
+done
+
+while IFS= read -r iface; do
+  [[ -n "$iface" ]] || continue
+  tc qdisc replace dev "$iface" root __QDISC__ 2>/dev/null || true
+  ip link set dev "$iface" txqueuelen __TX_QUEUELEN__ 2>/dev/null || true
+done < <({
+  ip -o route show default 2>/dev/null || true
+  ip -o -6 route show default 2>/dev/null || true
+} | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") print $(i + 1)}' | sort -u)
+HELPER
+  sed -i "s/__QDISC__/$QDISC/g; s/__TX_QUEUELEN__/$TX_QUEUELEN/g" "$tmp"
+  install -m 0755 "$tmp" "$HELPER_FILE"
+  rm -f "$tmp"
+}
+
+write_service() {
+  local tmp
+  tmp=$(mktemp)
+  cat > "$tmp" <<'SERVICE'
+[Unit]
+Description=Apply adaptive BBR/fq qdisc and txqueuelen
+After=network-online.target
+Wants=network-online.target
+# Managed by bbrv3-network-tune.sh
+
+[Service]
+Type=oneshot
+ExecStart=__HELPER_FILE__
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+  sed -i "s|__HELPER_FILE__|$HELPER_FILE|g" "$tmp"
+  install -m 0644 "$tmp" "$SERVICE_FILE"
+  rm -f "$tmp"
+}
+
+write_sysctl_config() {
+  local rmem_mb="$1" wmem_mb="$2"
+  local rmem_bytes=$((rmem_mb * 1024 * 1024))
+  local wmem_bytes=$((wmem_mb * 1024 * 1024))
+  local tmp
+  tmp=$(mktemp)
+
+  cat > "$tmp" <<EOF
+# Adaptive BBR/fq tuning generated by bbrv3-network-tune.sh
+# Mode: $TUNING_MODE ($TUNING_REASON)
+# Machine: CPU=${CPU_CORES}, RAM=${MEM_TOTAL_MB}MB
+# Path: RTT=${MEASURED_RTT_MS:-n/a}ms, down=${MEASURED_DOWN_MBPS:-n/a}Mbps, up=${MEASURED_UP_MBPS:-n/a}Mbps
+# Rollback: bash $BACKUP_ROOT/<timestamp>-pid/rollback.sh
+
+net.core.default_qdisc = $QDISC
+net.ipv4.tcp_congestion_control = $CC
+
+net.core.rmem_max = $rmem_bytes
+net.core.wmem_max = $wmem_bytes
+net.ipv4.tcp_rmem = 4096 131072 $rmem_bytes
+net.ipv4.tcp_wmem = 4096 65536 $wmem_bytes
+net.ipv4.tcp_limit_output_bytes = $TCP_LIMIT_OUTPUT
+
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_notsent_lowat = $NOTSENT_LOWAT
+net.ipv4.tcp_fastopen = $TCP_FASTOPEN
+net.ipv4.tcp_mtu_probing = $TCP_MTU_PROBING
+net.ipv4.tcp_ecn = $TCP_ECN
+
+net.core.netdev_max_backlog = $NETDEV_BACKLOG
+net.core.somaxconn = $SOMAXCONN
+net.ipv4.tcp_max_syn_backlog = $TCP_MAX_SYN_BACKLOG
+net.ipv4.ip_local_port_range = $PORT_RANGE
+EOF
+
+  install -m 0644 "$tmp" "$CONFIG_FILE"
+  rm -f "$tmp"
+}
+
+apply_tuning() {
+  local backup_dir iface
+
+  require_root apply
+  require_linux
+  prepare_tuning_plan
+  print_tuning_plan
+
+  install -d -m 0700 "$BACKUP_ROOT"
+  backup_dir="$BACKUP_ROOT/$(date +%Y%m%d-%H%M%S)-$$"
+  install -d -m 0700 "$backup_dir"
+
+  if [[ -f "$CONFIG_FILE" ]]; then
+    cp -a "$CONFIG_FILE" "$backup_dir/original-config"
+  else
+    touch "$backup_dir/original-config.absent"
+  fi
+
+  backup_sysctl_values "$backup_dir"
+  backup_interface_state "$backup_dir"
+  write_rollback_script "$backup_dir"
+
+  log ""
+  log "备份目录：$backup_dir"
+
+  write_sysctl_config "$RMEM_MB" "$WMEM_MB"
+  write_helper
+  write_service
+
+  sysctl -p "$CONFIG_FILE" >/dev/null
+  systemctl daemon-reload
+  systemctl enable --now bbrv3-network-tune.service >/dev/null
+
+  while IFS= read -r iface; do
+    [[ -n "$iface" ]] || continue
+    tc qdisc replace dev "$iface" root "$QDISC" 2>/dev/null || log "警告：$iface 设置 $QDISC 失败"
+    ip link set dev "$iface" txqueuelen "$TX_QUEUELEN" 2>/dev/null || log "警告：$iface 设置 txqueuelen 失败"
+  done < <(get_default_interfaces)
+
+  log "调优已应用并持久化。"
+  log "回滚命令：bash $backup_dir/rollback.sh"
+  printf '\n'
+  status_tuning
+}
+
+plan_tuning() {
+  require_root plan
+  require_linux
+  prepare_tuning_plan
+  print_tuning_plan
+  printf '\n未修改系统配置。\n'
+}
+
+status_tuning() {
+  require_linux
+  local iface
+
+  printf '=== 当前调优状态 ===\n'
+  printf '%-42s %s\n' '拥塞控制' "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' '默认队列' "$(sysctl -n net.core.default_qdisc 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'rmem_max' "$(sysctl -n net.core.rmem_max 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'wmem_max' "$(sysctl -n net.core.wmem_max 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'tcp_rmem' "$(sysctl -n net.ipv4.tcp_rmem 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'tcp_wmem' "$(sysctl -n net.ipv4.tcp_wmem 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'tcp_slow_start_after_idle' "$(sysctl -n net.ipv4.tcp_slow_start_after_idle 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'tcp_notsent_lowat' "$(sysctl -n net.ipv4.tcp_notsent_lowat 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'tcp_fastopen' "$(sysctl -n net.ipv4.tcp_fastopen 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'tcp_mtu_probing' "$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'netdev_max_backlog' "$(sysctl -n net.core.netdev_max_backlog 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'somaxconn' "$(sysctl -n net.core.somaxconn 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'tcp_max_syn_backlog' "$(sysctl -n net.ipv4.tcp_max_syn_backlog 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'ip_local_port_range' "$(sysctl -n net.ipv4.ip_local_port_range 2>/dev/null || echo NA)"
+  printf '%-42s %s\n' 'systemd 服务' "$(systemctl is-enabled bbrv3-network-tune.service 2>/dev/null || echo not-installed) / $(systemctl is-active bbrv3-network-tune.service 2>/dev/null || echo inactive)"
+
+  while IFS= read -r iface; do
+    [[ -n "$iface" ]] || continue
+    printf '\n=== %s ===\n' "$iface"
+    tc qdisc show dev "$iface" 2>/dev/null | head -1 || true
+    printf 'txqueuelen: %s\n' "$(cat "/sys/class/net/$iface/tx_queue_len" 2>/dev/null || echo NA)"
+  done < <(get_default_interfaces)
+}
+
+rollback_tuning() {
+  require_root rollback
+  require_linux
+
+  local backup_dir="${1:-}"
+  if [[ -z "$backup_dir" ]]; then
+    backup_dir=$(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name '20*' 2>/dev/null | sort | tail -1)
+  fi
+  [[ -n "$backup_dir" && -d "$backup_dir" ]] || die "找不到回滚备份目录"
+  [[ -x "$backup_dir/rollback.sh" ]] || die "备份目录中没有 rollback.sh：$backup_dir"
+
+  bash "$backup_dir/rollback.sh"
+  printf '\n'
+  status_tuning
+}
+
+action="${1:-apply}"
+case "$action" in
+  plan) plan_tuning ;;
+  apply) apply_tuning ;;
+  status) status_tuning ;;
+  rollback) rollback_tuning "${2:-}" ;;
+  -h|--help|help) usage ;;
+  *) usage; exit 1 ;;
+esac

@@ -74,7 +74,10 @@ sudo kl nodes
 sudo kl nodes --show-secrets
 sudo kl doctor
 kl bbr
-sudo kl bbr enable
+kl bbr status
+sudo kl bbr plan
+sudo kl bbr apply
+sudo kl bbr rollback
 sudo kl export --format clash
 sudo kl export --format surge --output ./surge-nodes.conf
 sudo kl export --format uri
@@ -91,7 +94,7 @@ kl version
 
 `export --format list` 和 `export --format uri` 直接输出节点 URI，每行一个 `vless://` 或 `anytls://` 地址，不包含表头或额外字段。该文件包含敏感凭据，导出权限固定为 `0600`。
 
-`kl bbr` 只查看 BBR 状态；`sudo kl bbr enable`（或 `sudo kl b enable`）会加载 BBR、将默认队列切换为 `fq`、启用 `bbr` 拥塞控制，并写入 `/etc/sysctl.d/99-proxy-stack-bbr.conf` 持久化。
+`kl bbr` 默认查看当前网络调优状态。`sudo kl bbr plan` 只检测 CPU、内存、默认出口网卡、BBR/fq 支持、Cloudflare 短时上下行带宽和目标 RTT，并预览推荐参数，不修改系统。`sudo kl bbr apply` 会根据带宽、RTT、机器资源和内存上限计算 TCP 缓冲，应用并持久化 BBR/fq、队列深度和连接参数；`sudo kl bbr rollback` 可恢复最近一次调优。`enable` 保留为 `apply` 的兼容别名。
 
 ## 安装模式
 
@@ -135,6 +138,9 @@ sudo kl uninstall xhttp-reality --yes --purge-cert --purge-site
 - 卸载备份：`/root/proxy-stack-uninstall-backups`
 - 快捷命令：`/usr/local/bin/kl`
 - 已安装脚本：`/usr/local/lib/kp`
+- BBR 调优配置：`/etc/sysctl.d/99-zz-bbrv3-optimized.conf`
+- BBR 调优备份：`/root/network-tuning-backups`
+- BBR 开机队列服务：`bbrv3-network-tune.service`
 
 状态文件和客户端配置包含敏感凭据，权限仅允许 root 读取。
 

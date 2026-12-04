@@ -5,6 +5,9 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_SCRIPT="${KL_DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}"
 UNINSTALL_SCRIPT="${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-nginx-xhttp-reality.sh}"
+BBR_SCRIPT="${KL_BBR_SCRIPT:-${SCRIPT_DIR}/bbr-network-tune.sh}"
+LOCK_FILE="${KP_LOCK_FILE:-/run/kp-proxy-stack.lock}"
+LOCK_TIMEOUT="${KP_LOCK_TIMEOUT:-30}"
 STATE_FILE="${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}"
 EXPORT_DIR="${KL_EXPORT_DIR:-/root/kp-exports}"
 VERSION_FILE="${KP_VERSION_FILE:-}"
@@ -29,7 +32,8 @@ kl - kp 代理栈管理
   sudo kl nodes
   sudo kl nodes --show-secrets
   sudo kl doctor
-  kl bbr [status|enable]
+  kl bbr [plan|apply|status|rollback]
+  kl bbr enable              enable 是 apply 的兼容别名
   sudo kl export --format FORMAT [--output FILE]
   kl version
 
@@ -37,7 +41,7 @@ kl - kp 代理栈管理
   TARGET: all / xhttp / reality / anytls
   uninstall 另兼容 xhttp-reality（仅旧版清理）
   FORMAT: clash / surge / uri / json / list
-  kl install/uninstall 必须指定 TARGET；bbr 状态可直接查看，开启需要 sudo
+  kl install/uninstall 必须指定 TARGET；kl bbr 默认查看状态，apply/plan/rollback 需要 sudo
 
 别名：
   i=install  u=uninstall  s=status
@@ -50,6 +54,9 @@ kl - kp 代理栈管理
   sudo kl uninstall xhttp --yes
   sudo kl uninstall xhttp-reality --yes
   sudo kl uninstall all --yes
+  sudo kl bbr plan
+  sudo kl bbr apply
+  sudo kl bbr rollback
   sudo kl export --format clash --output ./clash.yaml
 USAGE
 }
@@ -60,6 +67,32 @@ require_deploy_script() {
 
 require_uninstall_script() {
   [[ -f "${UNINSTALL_SCRIPT}" ]] || { echo "错误：找不到 ${UNINSTALL_SCRIPT}" >&2; return 1; }
+}
+
+die() {
+  printf '错误：%s\n' "$*" >&2
+  exit 1
+}
+
+run_bbr_action() {
+  local -a args=("$@")
+  ((${#args[@]} > 0)) || args=(status)
+  case "${args[0]}" in
+    enable|on) args[0]="apply" ;;
+  esac
+
+  [[ -f "${BBR_SCRIPT}" ]] || die "找不到网络调优脚本：${BBR_SCRIPT}"
+
+  (
+    case "${args[0]}" in
+      apply|rollback)
+        if [[ "${EUID}" -eq 0 ]]; then
+          acquire_kp_lock "${LOCK_FILE}" "${LOCK_TIMEOUT}"
+        fi
+        ;;
+    esac
+    exec bash "${BBR_SCRIPT}" "${args[@]}"
+  )
 }
 
 menu_pause() {
@@ -163,15 +196,19 @@ menu_bbr() {
   while true; do
     cat <<'MENU'
 
-========== BBR ==========
-  1. 查看 BBR 状态
-  2. 一键开启 BBR
+========== BBR / 网络调优 ==========
+  1. 查看当前状态
+  2. 仅检测并预览推荐参数
+  3. 自动测速并应用调优
+  4. 回滚最近一次调优
   0. 返回主菜单
 MENU
-    read -r -p "请选择 [0-2]: " choice || return 0
+    read -r -p "请选择 [0-4]: " choice || return 0
     case "${choice}" in
-      1) require_deploy_script && run_deploy_action bbr status || true; menu_pause ;;
-      2) require_deploy_script && run_deploy_action bbr enable || true; menu_pause ;;
+      1) run_bbr_action status || true; menu_pause ;;
+      2) run_bbr_action plan || true; menu_pause ;;
+      3) run_bbr_action apply || true; menu_pause ;;
+      4) run_bbr_action rollback || true; menu_pause ;;
       0) return 0 ;;
       *) echo "无效选项：${choice}" >&2 ;;
     esac
@@ -433,8 +470,8 @@ kl_main() {
     ;;
   bbr|b)
     shift
-    [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
-    exec bash "${DEPLOY_SCRIPT}" bbr "$@"
+    run_bbr_action "$@"
+    exit $?
     ;;
   export|e)
     shift

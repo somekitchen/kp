@@ -4,8 +4,20 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Adaptive `kl bbr plan|apply|status|rollback` backed by `scripts/bbr-network-tune.sh`.
+- Automatic CPU, memory, bandwidth, RTT and BDP-aware tuning with safe memory-tier fallback.
+- Per-run backups, rollback scripts and systemd persistence for the active fq queue.
+
+### Changed
+
+- Bare `kl bbr` remains read-only and defaults to `status`.
+- `kl bbr enable` is now a compatibility alias for `kl bbr apply`.
+
 ### Removed
 
+- Legacy `deploy-nginx-proxy-stack.sh bbr` status/enable implementation and its fixed BBR configuration path.
 - Removed the experimental `xhttp-reality` install/deploy mode. `kl uninstall xhttp-reality` remains as a compatibility cleanup path for existing deployments.
 - Removed the `web` install/uninstall targets from `kl`; Web assets remain in the repository for now.
 

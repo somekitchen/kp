@@ -80,8 +80,6 @@ ANYTLS_RELAY_PORT_EXPLICIT=0
 [[ -n "${ANYTLS_RELAY_PORT:-}" ]] && ANYTLS_RELAY_PORT_EXPLICIT=1
 ANYTLS_RELAY_PORT="${ANYTLS_RELAY_PORT:-8447}"
 STREAM_LOG="${STREAM_LOG:-/var/log/nginx/proxy-stack-stream.log}"
-BBR_MODULES_FILE="${BBR_MODULES_FILE:-/etc/modules-load.d/99-proxy-stack-bbr.conf}"
-BBR_SYSCTL_FILE="${BBR_SYSCTL_FILE:-/etc/sysctl.d/99-proxy-stack-bbr.conf}"
 NGINX_VER=""
 XHTTP_PORT_EXPLICIT=0
 [[ -n "${XHTTP_PORT:-}" ]] && XHTTP_PORT_EXPLICIT=1
@@ -127,7 +125,6 @@ SHOW_SECRETS="${SHOW_SECRETS:-0}"
 
 ACTION=""
 MODE="${MODE:-}"
-BBR_ACTION="status"
 EXPORT_FORMAT="${EXPORT_FORMAT:-clash}"
 EXPORT_OUTPUT="${EXPORT_OUTPUT:--}"
 INTERACTIVE=0
@@ -186,12 +183,6 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
 
 查看健康状态：
   sudo bash deploy-nginx-proxy-stack.sh status
-
-查看 BBR 状态：
-  bash deploy-nginx-proxy-stack.sh bbr
-
-一键开启 BBR：
-  sudo bash deploy-nginx-proxy-stack.sh bbr enable
 
 查看全部节点信息：
   sudo bash deploy-nginx-proxy-stack.sh nodes
@@ -505,16 +496,6 @@ parse_args() {
     -h|--help|help)
       usage
       exit 0
-      ;;
-    bbr)
-      ACTION="bbr"
-      shift
-      if (($#)); then
-        case "$1" in
-          status) BBR_ACTION="status"; shift ;;
-          enable|on) BBR_ACTION="enable"; shift ;;
-        esac
-      fi
       ;;
     install|status|nodes|info|doctor|export|install-cli)
       ACTION="$1"
@@ -3014,160 +2995,6 @@ export_client_config() {
 DOCTOR_FAILED=0
 DOCTOR_WARNED=0
 
-show_bbr_status() {
-  local congestion_control default_qdisc available_algorithms kernel_version
-  local bbr_module="" active_bbr_connections="" persistence_cc=0 persistence_qdisc=0 module_persistence=0
-  local key value file
-
-  congestion_control="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"
-  default_qdisc="$(sysctl -n net.core.default_qdisc 2>/dev/null || true)"
-  available_algorithms="$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || true)"
-  kernel_version="$(uname -r 2>/dev/null || true)"
-
-  congestion_control="${congestion_control:-不可用}"
-  default_qdisc="${default_qdisc:-不可用}"
-  available_algorithms="${available_algorithms:-不可用}"
-  kernel_version="${kernel_version:-未知}"
-
-  if [[ -d /sys/module/tcp_bbr ]] || grep -q '^tcp_bbr[[:space:]]' /proc/modules 2>/dev/null; then
-    bbr_module="已加载"
-  elif command -v modinfo >/dev/null 2>&1 && modinfo tcp_bbr >/dev/null 2>&1; then
-    bbr_module="可加载，当前未加载"
-  else
-    bbr_module="未检测到"
-  fi
-  if [[ "${bbr_module}" == "未检测到" && " ${available_algorithms} " == *" bbr "* ]]; then
-    bbr_module="内核已提供"
-  fi
-
-  if command -v ss >/dev/null 2>&1; then
-    active_bbr_connections="$(ss -tin 2>/dev/null | grep -c 'bbr' || true)"
-    active_bbr_connections="${active_bbr_connections:-0}"
-  fi
-
-  for file in /etc/sysctl.conf /etc/sysctl.d/*.conf; do
-    [[ -f "${file}" ]] || continue
-    grep -Eq '^[[:space:]]*net\.ipv4\.tcp_congestion_control[[:space:]]*=[[:space:]]*bbr([[:space:]]|$)' "${file}" \
-      && persistence_cc=1
-    grep -Eq '^[[:space:]]*net\.core\.default_qdisc[[:space:]]*=[[:space:]]*fq([[:space:]]|$)' "${file}" \
-      && persistence_qdisc=1
-  done
-  for file in /etc/modules-load.d/*.conf; do
-    [[ -f "${file}" ]] || continue
-    grep -Eq '^[[:space:]]*tcp_bbr[[:space:]]*$' "${file}" && module_persistence=1
-  done
-
-  echo "================ BBR 状态 ================"
-  printf '内核版本:              %s\n' "${kernel_version}"
-  printf '当前拥塞控制:          %s\n' "${congestion_control}"
-  printf '默认队列调度:          %s\n' "${default_qdisc}"
-  printf '可用拥塞控制算法:      %s\n' "${available_algorithms}"
-  printf 'tcp_bbr 模块:          %s\n' "${bbr_module}"
-  if [[ -n "${active_bbr_connections}" ]]; then
-    printf 'TCP 连接中 BBR 标记:   %s\n' "${active_bbr_connections}"
-  fi
-  printf '持久化拥塞控制:        %s\n' "$([[ "${persistence_cc}" == "1" ]] && echo '已发现' || echo '未发现')"
-  printf '持久化队列调度:        %s\n' "$([[ "${persistence_qdisc}" == "1" ]] && echo '已发现' || echo '未发现')"
-  printf '持久化模块加载:        %s\n' "$([[ "${module_persistence}" == "1" ]] && echo '已发现' || echo '未发现')"
-  printf '管理配置文件:          %s\n' "${BBR_SYSCTL_FILE}"
-
-  echo
-  echo "相关参数:"
-  for key in \
-    net.ipv4.tcp_fastopen \
-    net.ipv4.tcp_slow_start_after_idle \
-    net.ipv4.tcp_notsent_lowat \
-    net.ipv4.tcp_rmem \
-    net.ipv4.tcp_wmem \
-    net.core.rmem_max \
-    net.core.wmem_max; do
-    value="$(sysctl -n "${key}" 2>/dev/null || true)"
-    printf '  %s = %s\n' "${key}" "${value:-不可用}"
-  done
-
-  echo
-  echo "状态评估:"
-  if [[ "${congestion_control}" == "bbr" ]]; then
-    echo "  [OK] BBR 已启用"
-  elif [[ " ${available_algorithms} " == *" bbr "* ]]; then
-    echo "  [WARN] BBR 可用，但当前使用的是 ${congestion_control}"
-  else
-    echo "  [WARN] 当前未检测到可用的 BBR"
-  fi
-  if [[ "${default_qdisc}" == "fq" ]]; then
-    echo "  [OK] 默认队列为 fq"
-  elif [[ "${default_qdisc}" == "fq_codel" || "${default_qdisc}" == "cake" ]]; then
-    echo "  [WARN] 默认队列为 ${default_qdisc}，可运行但不建议用于 BBR"
-  else
-    echo "  [WARN] 默认队列不是 fq，当前为 ${default_qdisc}"
-  fi
-
-  if [[ "${congestion_control}" != "bbr" || "${default_qdisc}" != "fq" ]]; then
-    echo
-    echo "手动启用参考（不会自动修改）:"
-    echo "  sudo modprobe tcp_bbr"
-    echo "  sudo sysctl -w net.core.default_qdisc=fq"
-    echo "  sudo sysctl -w net.ipv4.tcp_congestion_control=bbr"
-    echo "  持久化写入 /etc/sysctl.d/99-bbr.conf"
-  fi
-  echo "=========================================="
-}
-
-enable_bbr() {
-  require_root
-  [[ "$(uname -s 2>/dev/null || true)" == "Linux" ]] || die "BBR 一键开启仅支持 Linux。"
-  command -v sysctl >/dev/null 2>&1 || die "缺少 sysctl 命令，无法开启 BBR。"
-
-  local available_algorithms congestion_control default_qdisc
-  local modules_dir sysctl_dir tmp_file
-
-  if command -v modprobe >/dev/null 2>&1; then
-    modprobe tcp_bbr >/dev/null 2>&1 || true
-    modprobe sch_fq >/dev/null 2>&1 || true
-  fi
-
-  available_algorithms="$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || true)"
-  [[ " ${available_algorithms} " == *" bbr "* ]] \
-    || die "当前内核未提供 BBR，请先升级内核或确认 tcp_bbr 模块可用。"
-
-  modules_dir="${BBR_MODULES_FILE%/*}"
-  sysctl_dir="${BBR_SYSCTL_FILE%/*}"
-  install -d -m 0755 "${modules_dir}" "${sysctl_dir}"
-
-  if command -v modinfo >/dev/null 2>&1 && modinfo tcp_bbr >/dev/null 2>&1; then
-    tmp_file="$(mktemp "${modules_dir}/.proxy-stack-bbr.XXXXXX")"
-    printf 'tcp_bbr\n' >"${tmp_file}"
-    chmod 0644 "${tmp_file}"
-    mv -f "${tmp_file}" "${BBR_MODULES_FILE}"
-  fi
-
-  tmp_file="$(mktemp "${sysctl_dir}/.proxy-stack-bbr.XXXXXX")"
-  cat >"${tmp_file}" <<EOF
-# Managed by kp proxy stack
-net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bbr
-EOF
-  chmod 0644 "${tmp_file}"
-  mv -f "${tmp_file}" "${BBR_SYSCTL_FILE}"
-
-  info "应用 BBR 配置"
-  sysctl -p "${BBR_SYSCTL_FILE}" >/dev/null || die "应用 BBR 配置失败：${BBR_SYSCTL_FILE}"
-
-  congestion_control="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"
-  default_qdisc="$(sysctl -n net.core.default_qdisc 2>/dev/null || true)"
-  [[ "${congestion_control}" == "bbr" ]] || die "BBR 配置已写入，但当前拥塞控制算法仍为 ${congestion_control:-未知}。"
-  [[ "${default_qdisc}" == "fq" ]] || die "BBR 配置已写入，但当前默认队列仍为 ${default_qdisc:-未知}。"
-
-  echo
-  echo "BBR 已开启并持久化"
-  printf '  拥塞控制: %s\n' "${congestion_control}"
-  printf '  默认队列: %s\n' "${default_qdisc}"
-  printf '  配置文件: %s\n' "${BBR_SYSCTL_FILE}"
-  if [[ -f "${BBR_MODULES_FILE}" ]]; then
-    printf '  模块配置: %s\n' "${BBR_MODULES_FILE}"
-  fi
-}
-
 doctor_ok() {
   printf '[OK] %s\n' "$*"
 }
@@ -3555,18 +3382,6 @@ main() {
   if [[ "${ACTION}" == "doctor" ]]; then
     show_doctor
     return $?
-  fi
-  if [[ "${ACTION}" == "bbr" ]]; then
-    case "${BBR_ACTION}" in
-      status) show_bbr_status; return 0 ;;
-      enable)
-        require_root
-        acquire_kp_lock "${LOCK_FILE}" "${LOCK_TIMEOUT}"
-        enable_bbr
-        return $?
-        ;;
-      *) die "未知 BBR 操作：${BBR_ACTION}" ;;
-    esac
   fi
   if [[ "${ACTION}" == "export" ]]; then
     require_root

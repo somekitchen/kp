@@ -64,6 +64,7 @@ else
 fi
 
 for file in \
+  scripts/bbr-network-tune.sh \
   scripts/deploy-nginx-proxy-stack.sh \
   scripts/install-web-panel.sh \
   scripts/kl.sh \
@@ -80,6 +81,7 @@ for file in \
 done
 
 install -d -m 0755 "${INSTALL_DIR}" "${INSTALL_DIR}/scripts/lib" "${INSTALL_DIR}/web" "$(dirname "${BIN_PATH}")"
+install -m 0755 "${SOURCE_DIR}/scripts/bbr-network-tune.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/deploy-nginx-proxy-stack.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/install-web-panel.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/kl.sh" "${INSTALL_DIR}/scripts/"
@@ -106,4 +108,5 @@ info "安装完成：${BIN_PATH}"
 info "安装目录：${INSTALL_DIR}"
 info "安装全部协议：sudo kl install all"
 info "卸载全部协议：sudo kl uninstall all"
+info "网络调优：sudo kl bbr plan；sudo kl bbr apply"
 info "查看帮助：kl help"

@@ -157,6 +157,26 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual("nodes.list", exported["filename"])
         self.assertIn("vless://demo-uri", exported["content"])
 
+        status, body = self.request(
+            "POST",
+            "/api/bbr/enable",
+            {},
+            {"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(202, status)
+        bbr_job_id = json.loads(body)["job_id"]
+
+        bbr_job = None
+        for _ in range(30):
+            status, body = self.request("GET", f"/api/jobs/{bbr_job_id}?offset=0")
+            self.assertEqual(200, status)
+            bbr_job = json.loads(body)
+            if bbr_job["status"] in ("success", "failed"):
+                break
+            time.sleep(0.1)
+        self.assertEqual("success", bbr_job["status"])
+        self.assertEqual([[str(self.fake_kl), "bbr", "apply"]], bbr_job["commands"])
+
         status, html = self.request("GET", "/")
         self.assertEqual(200, status)
         self.assertIn("kp Control", html)

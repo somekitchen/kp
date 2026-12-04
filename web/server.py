@@ -693,7 +693,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.ACCEPTED, {"job_id": job_id})
                 return
             if path == "/api/bbr/enable":
-                job_id = APP.jobs.create("开启 BBR", [[KL_BIN, "bbr", "enable"]])
+                job_id = APP.jobs.create("自适应 BBR 调优", [[KL_BIN, "bbr", "apply"]])
                 self.send_json(HTTPStatus.ACCEPTED, {"job_id": job_id})
                 return
             if path == "/api/uninstall":

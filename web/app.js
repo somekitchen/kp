@@ -655,15 +655,15 @@ $("#runDoctor").addEventListener("click", async () => {
 
 $("#enableBbrButton").addEventListener("click", async () => {
   if (demoMode) {
-    showToast("演示模式：BBR 已启用");
+    showToast("演示模式：自适应 BBR 调优已应用");
     return;
   }
-  openTaskModal("正在开启 BBR", "将启用 bbr 拥塞控制与 fq 队列并写入系统配置。");
+  openTaskModal("正在执行自适应 BBR 调优", "将检测 CPU、内存、带宽与 RTT，再计算并应用 TCP 参数。");
   try {
     const result = await apiRequest("/api/bbr/enable", { method: "POST", body: {} });
     monitorJob(result.job_id);
   } catch (error) {
-    appendTaskLog(`BBR 请求失败：${error.message}`);
+    appendTaskLog(`BBR 调优请求失败：${error.message}`);
     $("#taskDoneButton").disabled = false;
     $("#taskDoneButton").textContent = "关闭";
   }

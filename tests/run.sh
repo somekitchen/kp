@@ -86,6 +86,7 @@ SCRIPT
   [[ -x "${base}/lib/kp/web/server.py" ]]
   [[ -x "${base}/lib/kp/scripts/install-web-panel.sh" ]]
   [[ -x "${base}/lib/kp/scripts/uninstall-web-panel.sh" ]]
+  [[ -x "${base}/lib/kp/scripts/bbr-network-tune.sh" ]]
   assert_eq "kp $(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")" "$("${base}/bin/kl" version)"
 
   printf '%s\n' 'installed-layout-password' >"${base}/panel-password"
@@ -285,6 +286,42 @@ test_install_rejects_legacy_mode() {
   set -e
   assert_eq 1 "${rc}"
   grep -Fq '要求位置参数' <<<"${output}" || fail "legacy --mode was not rejected"
+}
+
+test_bbr_target_routing() {
+  local fake_bbr="${TMP_ROOT}/route-bbr.sh"
+  local args_file="${TMP_ROOT}/route-bbr-args"
+  cat >"${fake_bbr}" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${KL_ARGS_FILE}"
+SCRIPT
+  chmod 0755 "${fake_bbr}"
+
+  KL_ARGS_FILE="${args_file}" KL_BBR_SCRIPT="${fake_bbr}" \
+    bash "${ROOT_DIR}/scripts/kl.sh" bbr plan
+  assert_eq 'plan' "$(cat "${args_file}")"
+
+  KL_ARGS_FILE="${args_file}" KL_BBR_SCRIPT="${fake_bbr}" \
+    bash "${ROOT_DIR}/scripts/kl.sh" bbr enable
+  assert_eq 'apply' "$(cat "${args_file}")"
+
+  KL_ARGS_FILE="${args_file}" KL_BBR_SCRIPT="${fake_bbr}" \
+    bash "${ROOT_DIR}/scripts/kl.sh" bbr
+  assert_eq 'status' "$(cat "${args_file}")"
+
+  KL_ARGS_FILE="${args_file}" KL_BBR_SCRIPT="${fake_bbr}" \
+    bash "${ROOT_DIR}/scripts/kl.sh" b custom-param
+  assert_eq 'custom-param' "$(cat "${args_file}")"
+}
+
+test_legacy_deploy_bbr_removed() {
+  local output rc
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh" bbr 2>&1)"
+  rc=$?
+  set -e
+  [[ "${rc}" -ne 0 ]] || fail "legacy deploy BBR command still succeeds"
+  grep -Fq '未知命令：bbr' <<<"${output}" || fail "legacy deploy BBR command is not rejected"
 }
 
 test_uninstall_requires_target() {
@@ -620,6 +657,8 @@ run_test 'kl uninstall error propagation' test_uninstall_error_propagation
 run_test 'kl install requires target' test_install_requires_target
 run_test 'kl install target routing' test_install_target_routing
 run_test 'kl install rejects legacy mode' test_install_rejects_legacy_mode
+run_test 'kl bbr target routing' test_bbr_target_routing
+run_test 'legacy deploy BBR removed' test_legacy_deploy_bbr_removed
 run_test 'kl uninstall requires target' test_uninstall_requires_target
 run_test 'kl uninstall target routing' test_uninstall_target_routing
 run_test 'kl uninstall rejects legacy mode' test_uninstall_rejects_legacy_mode
