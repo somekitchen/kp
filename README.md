@@ -94,7 +94,7 @@ kl version
 
 `export --format list` 和 `export --format uri` 直接输出节点 URI，每行一个 `vless://` 或 `anytls://` 地址，不包含表头或额外字段。该文件包含敏感凭据，导出权限固定为 `0600`。
 
-`kl bbr` 默认查看当前网络调优状态。`sudo kl bbr plan` 只检测 CPU、内存、默认出口网卡、BBR/fq 支持、Cloudflare 短时上下行带宽和目标 RTT，并预览推荐参数，不修改系统。`sudo kl bbr apply` 会根据带宽、RTT、机器资源和内存上限计算 TCP 缓冲，应用并持久化 BBR/fq、队列深度和连接参数；应用前后会各执行一次短时测速，并在备份目录生成 `benchmark.md` 性能对比报告。`sudo kl bbr rollback` 可恢复最近一次调优。`enable` 保留为 `apply` 的兼容别名。需要关闭自动性能对比时设置 `AUTO_BENCHMARK=0`。
+`kl bbr` 默认查看当前网络调优状态。`sudo kl bbr plan` 只检测 CPU、内存、默认出口网卡、BBR/fq 支持、Cloudflare 短时上下行带宽和目标 RTT，并预览推荐参数，不修改系统。`sudo kl bbr apply` 会根据带宽、RTT、机器资源和内存上限计算 TCP 缓冲，应用并持久化 BBR/fq、队列深度和连接参数；应用前后默认各执行 5 轮短时测速并取中位数，在备份目录生成 `benchmark.md` 性能对比报告；默认 10 轮测试约消耗 700 MB 流量。`sudo kl bbr rollback` 可恢复最近一次调优。`enable` 保留为 `apply` 的兼容别名。需要关闭自动性能对比时设置 `AUTO_BENCHMARK=0`，也可以通过 `BENCHMARK_ROUNDS`、`BENCHMARK_DOWN_BYTES` 和 `BENCHMARK_UP_BYTES` 调整轮次与流量。
 
 ## 安装模式
 

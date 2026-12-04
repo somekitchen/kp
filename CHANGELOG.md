@@ -9,13 +9,13 @@ All notable changes to this project are documented in this file.
 - Adaptive `kl bbr plan|apply|status|rollback` backed by `scripts/bbr-network-tune.sh`.
 - Automatic CPU, memory, bandwidth, RTT and BDP-aware tuning with safe memory-tier fallback.
 - Per-run backups, rollback scripts and systemd persistence for the active fq queue.
-- Automatic pre/post apply speed measurements and a Markdown benchmark report per run.
+- Five-round pre/post apply speed measurements, median comparison, per-round details and a Markdown benchmark report per run.
 
 ### Changed
 
 - Bare `kl bbr` remains read-only and defaults to `status`.
 - `kl bbr enable` is now a compatibility alias for `kl bbr apply`.
-- `kl bbr apply` now records before/after throughput and RTT; set `AUTO_BENCHMARK=0` to skip it.
+- `kl bbr apply` now records five before/after throughput and RTT rounds by default; set `AUTO_BENCHMARK=0` to skip or `BENCHMARK_ROUNDS` to adjust.
 
 ### Removed
 

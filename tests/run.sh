@@ -325,7 +325,10 @@ test_bbr_benchmark_helpers() {
     assert_eq '+20.00%' "$(benchmark_change_pct 100 120)"
     assert_eq '-25.00%' "$(benchmark_change_pct 100 75)"
     assert_eq 'N/A' "$(benchmark_change_pct '' 75)"
+    assert_eq '3.00' "$(benchmark_median 1 5 3 4 2)"
+    assert_eq '2.50' "$(benchmark_median 1 4 2 3)"
     benchmark_verdict 100 120 50 55 | grep -Fq '吞吐有提升'
+    benchmark_verdict 100 120 100 80 | grep -Fq '吞吐下降'
 
     export CPU_CORES=2
     export MEM_TOTAL_MB=3392

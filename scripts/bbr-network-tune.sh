@@ -31,7 +31,11 @@ TARGET_HOST="${TARGET_HOST:-223.5.5.5}"
 TARGET_RTT_MS="${TARGET_RTT_MS:-auto}"
 AUTO_SPEEDTEST="${AUTO_SPEEDTEST:-1}"
 AUTO_BENCHMARK="${AUTO_BENCHMARK:-${AUTO_SPEEDTEST}}"
+BENCHMARK_ROUNDS="${BENCHMARK_ROUNDS:-5}"
 BENCHMARK_WAIT_SECONDS="${BENCHMARK_WAIT_SECONDS:-2}"
+BENCHMARK_ROUND_INTERVAL="${BENCHMARK_ROUND_INTERVAL:-1}"
+BENCHMARK_DOWN_BYTES="${BENCHMARK_DOWN_BYTES:-50000000}"
+BENCHMARK_UP_BYTES="${BENCHMARK_UP_BYTES:-20000000}"
 BDP_HEADROOM_PCT="${BDP_HEADROOM_PCT:-175}"
 BDP_MIN_MB="${BDP_MIN_MB:-16}"
 SPEEDTEST_DOWN_BYTES="${SPEEDTEST_DOWN_BYTES:-50000000}"
@@ -56,6 +60,12 @@ BENCH_AFTER_RTT_MS=""
 BENCH_AFTER_DOWN_MBPS=""
 BENCH_AFTER_UP_MBPS=""
 BENCH_BASELINE_SOURCE=""
+BENCH_BEFORE_DOWN_SAMPLES=()
+BENCH_BEFORE_UP_SAMPLES=()
+BENCH_BEFORE_RTT_SAMPLES=()
+BENCH_AFTER_DOWN_SAMPLES=()
+BENCH_AFTER_UP_SAMPLES=()
+BENCH_AFTER_RTT_SAMPLES=()
 TUNING_MODE=""
 TUNING_REASON=""
 
@@ -87,7 +97,12 @@ usage() {
   UP_MBPS=500                  手动指定上行带宽，跳过上传测速
   AUTO_SPEEDTEST=0             禁止规划阶段自动测速
   AUTO_BENCHMARK=1             apply 时执行前后对比，默认跟随 AUTO_SPEEDTEST
+  BENCHMARK_ROUNDS=5           应用前后各测速多少轮，默认 5 轮
   BENCHMARK_WAIT_SECONDS=2     应用参数后等待多少秒再测速
+  BENCHMARK_ROUND_INTERVAL=1   每轮测速之间的间隔秒数
+  BENCHMARK_DOWN_BYTES=50000000 每轮下载测速数据量
+  BENCHMARK_UP_BYTES=20000000   每轮上传测速数据量
+  默认 5 轮、前后共 10 轮，预计消耗约 700 MB 测试流量
   TCP_BUFFER_MB=32             手动锁定收发缓冲上限，跳过 BDP 计算
   BDP_HEADROOM_PCT=175         BDP 安全余量，默认 175%
   TX_QUEUELEN=10000            手动指定发送队列长度
@@ -254,7 +269,11 @@ preflight_features() {
   [[ "$PORT_RANGE" =~ ^[0-9]+[[:space:]]+[0-9]+$ ]] || die "PORT_RANGE 格式应为 '起始端口 结束端口'"
   [[ "$AUTO_SPEEDTEST" == "0" || "$AUTO_SPEEDTEST" == "1" ]] || die "AUTO_SPEEDTEST 只能是 0 或 1"
   [[ "$AUTO_BENCHMARK" == "0" || "$AUTO_BENCHMARK" == "1" ]] || die "AUTO_BENCHMARK 只能是 0 或 1"
+  [[ "$BENCHMARK_ROUNDS" =~ ^[1-9][0-9]*$ ]] || die "BENCHMARK_ROUNDS 必须是正整数"
   [[ "$BENCHMARK_WAIT_SECONDS" =~ ^[0-9]+$ ]] || die "BENCHMARK_WAIT_SECONDS 必须是非负整数"
+  [[ "$BENCHMARK_ROUND_INTERVAL" =~ ^[0-9]+$ ]] || die "BENCHMARK_ROUND_INTERVAL 必须是非负整数"
+  is_positive_number "$BENCHMARK_DOWN_BYTES" || die "BENCHMARK_DOWN_BYTES 必须大于 0"
+  is_positive_number "$BENCHMARK_UP_BYTES" || die "BENCHMARK_UP_BYTES 必须大于 0"
   [[ "$TCP_FASTOPEN" -le 3 ]] || die "TCP_FASTOPEN 不能大于 3"
   [[ "$TCP_ECN" -le 2 ]] || die "TCP_ECN 不能大于 2"
   [[ "$TCP_MTU_PROBING" -le 2 ]] || die "TCP_MTU_PROBING 不能大于 2"
@@ -277,18 +296,18 @@ preflight_features() {
 }
 
 measure_download_mbps() {
-  local speed
+  local speed byte_count="${1:-$SPEEDTEST_DOWN_BYTES}"
   command -v curl >/dev/null 2>&1 || return 1
   speed=$(curl -L --max-time "$SPEEDTEST_MAX_TIME" -sS -o /dev/null \
     -w '%{speed_download}' \
-    "https://speed.cloudflare.com/__down?bytes=${SPEEDTEST_DOWN_BYTES}&cache=$(date +%s)" 2>/dev/null) || return 1
+    "https://speed.cloudflare.com/__down?bytes=${byte_count}&cache=$(date +%s)" 2>/dev/null) || return 1
   awk -v bps="$speed" 'BEGIN {if (bps <= 0) exit 1; printf "%.2f\n", bps * 8 / 1000000}'
 }
 
 measure_upload_mbps() {
-  local speed
+  local speed byte_count="${1:-$SPEEDTEST_UP_BYTES}"
   command -v curl >/dev/null 2>&1 || return 1
-  speed=$(head -c "$SPEEDTEST_UP_BYTES" /dev/zero | \
+  speed=$(head -c "$byte_count" /dev/zero | \
     curl --max-time "$SPEEDTEST_MAX_TIME" -sS -o /dev/null \
       -X POST -H 'Content-Type: application/octet-stream' --data-binary @- \
       -w '%{speed_upload}' \
@@ -425,6 +444,28 @@ benchmark_change_pct() {
   }'
 }
 
+benchmark_median() {
+  local -a values=()
+  local value
+  for value in "$@"; do
+    is_positive_number "$value" && values+=("$value")
+  done
+  if ((${#values[@]} == 0)); then
+    printf 'N/A'
+    return
+  fi
+  printf '%s\n' "${values[@]}" | sort -n | awk '
+    { sample[NR] = $1 }
+    END {
+      if (NR % 2 == 1) {
+        printf "%.2f", sample[(NR + 1) / 2]
+      } else {
+        printf "%.2f", (sample[NR / 2] + sample[NR / 2 + 1]) / 2
+      }
+    }
+  '
+}
+
 benchmark_verdict() {
   local bd="$1" ad="$2" bu="$3" au="$4"
   if ! is_positive_number "$bd" || ! is_positive_number "$ad" \
@@ -446,38 +487,68 @@ benchmark_verdict() {
 }
 
 capture_baseline_benchmark() {
-  local down="" up="" rtt=""
+  local round=0 down up rtt
+  local -a samples_down=() samples_up=() samples_rtt=()
+  BENCH_BASELINE_SOURCE="apply 前实测 ${BENCHMARK_ROUNDS} 轮"
 
-  BENCH_BASELINE_SOURCE="规划阶段实测"
-  if [[ "$PLAN_RTT_MEASURED" == "1" ]]; then
-    BENCH_BEFORE_RTT_MS="$MEASURED_RTT_MS"
-  else
-    BENCH_BASELINE_SOURCE="apply 前补充实测"
+  if [[ "$PLAN_RTT_MEASURED" == "1" && "$PLAN_DOWN_MEASURED" == "1" \
+    && "$PLAN_UP_MEASURED" == "1" \
+    && "$SPEEDTEST_DOWN_BYTES" == "$BENCHMARK_DOWN_BYTES" \
+    && "$SPEEDTEST_UP_BYTES" == "$BENCHMARK_UP_BYTES" ]]; then
+    samples_down+=("$MEASURED_DOWN_MBPS")
+    samples_up+=("$MEASURED_UP_MBPS")
+    samples_rtt+=("$MEASURED_RTT_MS")
+    round=1
+    BENCH_BASELINE_SOURCE="规划阶段 1 轮 + apply 前 $((BENCHMARK_ROUNDS - 1)) 轮"
+  fi
+
+  while ((round < BENCHMARK_ROUNDS)); do
+    round=$((round + 1))
+    log "应用前测速：第 ${round}/${BENCHMARK_ROUNDS} 轮"
+    down=$(measure_download_mbps "$BENCHMARK_DOWN_BYTES" || true)
+    up=$(measure_upload_mbps "$BENCHMARK_UP_BYTES" || true)
     rtt=$(measure_rtt_ms || true)
-    BENCH_BEFORE_RTT_MS="$rtt"
-  fi
+    samples_down+=("$down")
+    samples_up+=("$up")
+    samples_rtt+=("$rtt")
+    if ((round < BENCHMARK_ROUNDS)); then
+      sleep "$BENCHMARK_ROUND_INTERVAL"
+    fi
+  done
 
-  if [[ "$PLAN_DOWN_MEASURED" == "1" && "$PLAN_UP_MEASURED" == "1" ]]; then
-    BENCH_BEFORE_DOWN_MBPS="$MEASURED_DOWN_MBPS"
-    BENCH_BEFORE_UP_MBPS="$MEASURED_UP_MBPS"
-  else
-    BENCH_BASELINE_SOURCE="apply 前补充实测"
-    log "执行应用前性能测速..."
-    down=$(measure_download_mbps || true)
-    up=$(measure_upload_mbps || true)
-    BENCH_BEFORE_DOWN_MBPS="$down"
-    BENCH_BEFORE_UP_MBPS="$up"
-  fi
-
+  BENCH_BEFORE_DOWN_SAMPLES=("${samples_down[@]}")
+  BENCH_BEFORE_UP_SAMPLES=("${samples_up[@]}")
+  BENCH_BEFORE_RTT_SAMPLES=("${samples_rtt[@]}")
+  BENCH_BEFORE_DOWN_MBPS=$(benchmark_median "${BENCH_BEFORE_DOWN_SAMPLES[@]}")
+  BENCH_BEFORE_UP_MBPS=$(benchmark_median "${BENCH_BEFORE_UP_SAMPLES[@]}")
+  BENCH_BEFORE_RTT_MS=$(benchmark_median "${BENCH_BEFORE_RTT_SAMPLES[@]}")
   log "基线来源：$BENCH_BASELINE_SOURCE"
 }
 
 capture_after_benchmark() {
+  local round down up rtt
+  BENCH_AFTER_DOWN_SAMPLES=()
+  BENCH_AFTER_UP_SAMPLES=()
+  BENCH_AFTER_RTT_SAMPLES=()
+
   log "等待 ${BENCHMARK_WAIT_SECONDS}s 后执行应用后性能测速..."
   sleep "$BENCHMARK_WAIT_SECONDS"
-  BENCH_AFTER_DOWN_MBPS=$(measure_download_mbps || true)
-  BENCH_AFTER_UP_MBPS=$(measure_upload_mbps || true)
-  BENCH_AFTER_RTT_MS=$(measure_rtt_ms || true)
+  for ((round = 1; round <= BENCHMARK_ROUNDS; round++)); do
+    log "应用后测速：第 ${round}/${BENCHMARK_ROUNDS} 轮"
+    down=$(measure_download_mbps "$BENCHMARK_DOWN_BYTES" || true)
+    up=$(measure_upload_mbps "$BENCHMARK_UP_BYTES" || true)
+    rtt=$(measure_rtt_ms || true)
+    BENCH_AFTER_DOWN_SAMPLES+=("$down")
+    BENCH_AFTER_UP_SAMPLES+=("$up")
+    BENCH_AFTER_RTT_SAMPLES+=("$rtt")
+    if ((round < BENCHMARK_ROUNDS)); then
+      sleep "$BENCHMARK_ROUND_INTERVAL"
+    fi
+  done
+
+  BENCH_AFTER_DOWN_MBPS=$(benchmark_median "${BENCH_AFTER_DOWN_SAMPLES[@]}")
+  BENCH_AFTER_UP_MBPS=$(benchmark_median "${BENCH_AFTER_UP_SAMPLES[@]}")
+  BENCH_AFTER_RTT_MS=$(benchmark_median "${BENCH_AFTER_RTT_SAMPLES[@]}")
 }
 
 print_benchmark_comparison() {
@@ -488,7 +559,7 @@ print_benchmark_comparison() {
   verdict=$(benchmark_verdict "$BENCH_BEFORE_DOWN_MBPS" "$BENCH_AFTER_DOWN_MBPS" \
     "$BENCH_BEFORE_UP_MBPS" "$BENCH_AFTER_UP_MBPS")
 
-  printf '\n=== 性能对比 ===\n'
+  printf '\n=== 性能对比（%s 轮中位数） ===\n' "$BENCHMARK_ROUNDS"
   printf '%-18s %14s %14s %12s\n' '指标' '应用前' '应用后' '变化'
   printf '%-18s %14s %14s %12s\n' '下载吞吐(Mbps)' \
     "$(benchmark_value "$BENCH_BEFORE_DOWN_MBPS")" \
@@ -500,13 +571,17 @@ print_benchmark_comparison() {
     "$(benchmark_value "$BENCH_BEFORE_RTT_MS")" \
     "$(benchmark_value "$BENCH_AFTER_RTT_MS")" "$rtt_change"
   printf '结论：%s\n' "$verdict"
-  printf '说明：单轮短时测速仅用于观察趋势，不能替代多轮 A/B 压测。\n'
+  printf '说明：已对多轮结果取中位数，但仍建议结合实际代理流量观察。\n'
 }
 
 write_benchmark_report() {
   local report_file="$1"
-  local down_change up_change rtt_change verdict timestamp
+  local down_change up_change rtt_change verdict timestamp rounds_table row
   timestamp=$(date '+%Y-%m-%d %H:%M:%S %Z')
+  rounds_table=""
+  for ((row = 0; row < BENCHMARK_ROUNDS; row++)); do
+    rounds_table+="| $((row + 1)) | $(benchmark_value "${BENCH_BEFORE_DOWN_SAMPLES[row]:-}") | $(benchmark_value "${BENCH_AFTER_DOWN_SAMPLES[row]:-}") | $(benchmark_value "${BENCH_BEFORE_UP_SAMPLES[row]:-}") | $(benchmark_value "${BENCH_AFTER_UP_SAMPLES[row]:-}") | $(benchmark_value "${BENCH_BEFORE_RTT_SAMPLES[row]:-}") | $(benchmark_value "${BENCH_AFTER_RTT_SAMPLES[row]:-}") |"$'\n'
+  done
   down_change=$(benchmark_change_pct "$BENCH_BEFORE_DOWN_MBPS" "$BENCH_AFTER_DOWN_MBPS")
   up_change=$(benchmark_change_pct "$BENCH_BEFORE_UP_MBPS" "$BENCH_AFTER_UP_MBPS")
   rtt_change=$(benchmark_change_pct "$BENCH_BEFORE_RTT_MS" "$BENCH_AFTER_RTT_MS")
@@ -522,7 +597,8 @@ write_benchmark_report() {
 - CPU：$CPU_CORES 核
 - 内存：$MEM_TOTAL_MB MB
 - RTT 目标：$TARGET_HOST
-- 测速数据量：下载 ${SPEEDTEST_DOWN_BYTES} bytes / 上传 ${SPEEDTEST_UP_BYTES} bytes
+- 测速轮次：$BENCHMARK_ROUNDS 轮
+- 测速数据量：每轮下载 ${BENCHMARK_DOWN_BYTES} bytes / 上传 ${BENCHMARK_UP_BYTES} bytes
 - 调优模式：$TUNING_MODE
 - 调优原因：$TUNING_REASON
 - 基线来源：$BENCH_BASELINE_SOURCE
@@ -533,7 +609,7 @@ write_benchmark_report() {
 - somaxconn：$SOMAXCONN
 - tcp_max_syn_backlog：$TCP_MAX_SYN_BACKLOG
 
-## 测速结果
+## 中位数结果
 
 | 指标 | 应用前 | 应用后 | 变化 |
 | --- | ---: | ---: | ---: |
@@ -541,11 +617,16 @@ write_benchmark_report() {
 | 上传吞吐 | $(benchmark_value "$BENCH_BEFORE_UP_MBPS") Mbps | $(benchmark_value "$BENCH_AFTER_UP_MBPS") Mbps | $up_change |
 | RTT | $(benchmark_value "$BENCH_BEFORE_RTT_MS") ms | $(benchmark_value "$BENCH_AFTER_RTT_MS") ms | $rtt_change |
 
+## 每轮明细
+
+| 轮次 | 前下载 | 后下载 | 前上传 | 后上传 | 前 RTT | 后 RTT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+${rounds_table}
 ## 结论
 
 $verdict
 
-> 本报告使用单轮 Cloudflare 短时测速，结果易受节点、缓存、机器负载和线路波动影响，仅用于观察趋势。
+> 本报告使用 ${BENCHMARK_ROUNDS} 轮 Cloudflare 短时测速并取中位数，仍会受到节点、缓存、机器负载和线路波动影响。
 EOF
   chmod 0600 "$report_file"
 }
