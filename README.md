@@ -5,7 +5,8 @@
 Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI 在同一台服务器上复用公网 443：
 
 - XHTTP：Nginx TLS + XHTTP packet-up
-- REALITY：Xray VLESS TCP + REALITY
+- REALITY：Xray VLESS TCP + REALITY + Vision
+- XHTTP + REALITY：Xray VLESS XHTTP + REALITY，支持本地 Nginx 静态站回落和可选 ML-KEM VLESS Encryption
 - AnyTLS：sing-box
 - Let's Encrypt HTTP-01 证书与自动续期
 - Clash / Surge / URI / JSON 客户端配置导出
@@ -20,7 +21,7 @@ Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI �
 - Bash、util-linux、curl、jq、OpenSSL、Certbot
 - 公网 80/TCP、443/TCP
 - 全新服务器或未占用 80/443 的服务器
-- 三个域名已解析到服务器，并允许 Let's Encrypt HTTP-01 验证
+- 各节点域名已解析到服务器，并允许 Let's Encrypt HTTP-01 验证
 
 ## 一键安装
 
@@ -45,7 +46,7 @@ sudo kl install all
 sudo kl uninstall all
 ```
 
-`kl install` 和 `kl uninstall` 都必须指定目标：`all`、`xhttp`、`reality` 或 `anytls`。安装全部协议使用 `sudo kl install all`，卸载全部协议使用 `sudo kl uninstall all`。
+`kl install` 和 `kl uninstall` 都必须指定目标：`all`、`xhttp`、`reality`、`xhttp-reality` 或 `anytls`。安装全部节点使用 `sudo kl install all`，卸载全部节点使用 `sudo kl uninstall all`。
 
 也可以从源码目录安装：
 
@@ -61,6 +62,7 @@ sudo bash install.sh
 sudo kl install all \
   --xhttp-domain xhttp.example.com \
   --reality-domain reality.example.com \
+  --xhttp-reality-domain xhttp-reality.example.com \
   --anytls-domain anytls.example.com \
   --email you@example.com
 ```
@@ -101,11 +103,12 @@ kl version
 ```bash
 sudo kl install xhttp --xhttp-domain xhttp.example.com
 sudo kl install reality --reality-domain reality.example.com
+sudo kl install xhttp-reality --xhttp-reality-domain xhttp-reality.example.com
 sudo kl install anytls --anytls-domain anytls.example.com
 sudo kl install all
 ```
 
-默认只处理本次 `--mode` 对应协议。已有 XHTTP 密钥默认复用，只有显式传入 `--rotate-xhttp-key` 才会轮换。
+默认只处理本次 `--mode` 对应协议。已有 XHTTP / XHTTP + REALITY 的 VLESS Encryption 密钥默认复用，只有分别显式传入 `--rotate-xhttp-key` 或 `--rotate-xhttp-reality-key` 才会轮换。
 
 需要同时重检并修复其它已安装协议时：
 
@@ -113,19 +116,43 @@ sudo kl install all
 sudo kl install xhttp --repair-existing
 ```
 
+## XHTTP + REALITY
+
+XHTTP + REALITY 是独立节点类型，使用自有域名和本地 Nginx 静态站回落：
+
+- Xray 入站：VLESS XHTTP + REALITY，packet-up
+- 默认内部端口：`127.0.0.1:8448`
+- REALITY 回落目标：`127.0.0.1:8446`
+- 回落站点：`/var/www/<域名>`
+- 客户端文件：`/root/proxy-stack-clients/xhttp-reality-<域名>.{yaml,uri}`
+
+```bash
+sudo kl install xhttp-reality \
+  --xhttp-reality-domain xhttp-reality.example.com \
+  --email you@example.com
+```
+
+开启 VLESS Encryption（ML-KEM-768）：
+
+```bash
+sudo kl install xhttp-reality \
+  --xhttp-reality-domain xhttp-reality.example.com \
+  --xhttp-reality-vless-encryption 1 \
+  --xhttp-reality-vless-auth mlkem \
+  --email you@example.com
+```
+
+该模式使用 REALITY 代替普通 XHTTP 的公共 TLS 终止，因此适合直连服务器，不应放在 CDN 后面。该模式不使用 XTLS Vision；Vision 仅用于现有 REALITY 节点。
+
+VLESS Encryption 默认关闭。`mlkem` 使用 ML-KEM-768，属于后量子认证；`x25519` 握手更轻但不抗量子。开启后客户端必须同时支持 `REALITY + XHTTP + VLESS Encryption`，移动端和第三方客户端兼容性会比普通 REALITY 更窄。
+
 ## 卸载
 
 ```bash
 sudo kl uninstall all
 sudo kl uninstall all --yes
 sudo kl uninstall xhttp --yes
-```
-
-实验性的 `xhttp-reality` 安装模式已停止提供。曾经部署过的节点仍保留兼容清理入口：
-
-```bash
 sudo kl uninstall xhttp-reality --yes
-sudo kl uninstall xhttp-reality --yes --purge-cert --purge-site
 ```
 
 部分卸载会先备份当前状态，再删除选中节点并重建剩余节点。如果重建失败，会自动恢复卸载前的 Nginx、Xray、sing-box、状态文件、客户端配置和静态站；证书、静态站与核心二进制的 `--purge-*` 删除只在卸载成功后执行。

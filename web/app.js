@@ -75,7 +75,7 @@ ANYTLS-EXAMPLE = anytls, a.example.com, 443, password=example-password, sni=a.ex
   },
 };
 
-const selectedProtocols = new Set(["xhttp", "reality", "anytls"]);
+const selectedProtocols = new Set(["xhttp", "xhttp-reality", "reality", "anytls"]);
 let deployTimers = [];
 let toastTimer;
 let currentExport = "list";

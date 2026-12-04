@@ -10,17 +10,20 @@ All notable changes to this project are documented in this file.
 - Automatic CPU, memory, bandwidth, RTT and BDP-aware tuning with safe memory-tier fallback.
 - Per-run backups, rollback scripts and systemd persistence for the active fq queue.
 - Five-round pre/post apply speed measurements, median comparison, per-round details and a Markdown benchmark report per run.
+- Added an independent `xhttp-reality` deployment mode using Xray VLESS XHTTP + REALITY with a local Nginx HTTPS static-site fallback.
+- Added XHTTP + REALITY VLESS Encryption with the same `0|1` switch and `mlkem|x25519` authentication choices as XHTTP, including key reuse and explicit rotation.
+- Added XHTTP + REALITY client YAML/URI export, status, doctor, uninstall, and automated config/client tests.
 
 ### Changed
 
 - Bare `kl bbr` remains read-only and defaults to `status`.
 - `kl bbr enable` is now a compatibility alias for `kl bbr apply`.
 - `kl bbr apply` now records five before/after throughput and RTT rounds by default; set `AUTO_BENCHMARK=0` to skip or `BENCHMARK_ROUNDS` to adjust.
+- `all` now includes XHTTP, REALITY, XHTTP + REALITY, and AnyTLS domains.
 
 ### Removed
 
 - Legacy `deploy-nginx-proxy-stack.sh bbr` status/enable implementation and its fixed BBR configuration path.
-- Removed the experimental `xhttp-reality` install/deploy mode. `kl uninstall xhttp-reality` remains as a compatibility cleanup path for existing deployments.
 - Removed the `web` install/uninstall targets from `kl`; Web assets remain in the repository for now.
 
 ## [0.2.0] - 2026-12-03

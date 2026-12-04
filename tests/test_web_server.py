@@ -28,10 +28,11 @@ class WebServerTests(unittest.TestCase):
         server.KL_BIN = "/usr/local/bin/kl"
         commands = server.build_install_commands(
             {
-                "protocols": ["xhttp", "reality", "anytls"],
+                "protocols": ["xhttp", "reality", "xhttp-reality", "anytls"],
                 "domains": {
                     "xhttp": "x.example.com",
                     "reality": "r.example.com",
+                    "xhttp-reality": "xr.example.com",
                     "anytls": "a.example.com",
                 },
                 "email": "admin@example.com",
@@ -43,6 +44,23 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual("all", commands[0][2])
         self.assertIn("--xhttp-vless-encryption", commands[0])
         self.assertIn("mlkem", commands[0])
+        self.assertIn("--xhttp-reality-vless-encryption", commands[0])
+
+    def test_xhttp_reality_command(self):
+        server.KL_BIN = "/usr/local/bin/kl"
+        commands = server.build_install_commands(
+            {
+                "protocols": ["xhttp-reality"],
+                "domains": {"xhttp-reality": "xr.example.com"},
+                "email": "",
+                "vless_encryption": "1",
+                "vless_auth": "mlkem",
+            }
+        )
+        self.assertEqual(1, len(commands))
+        self.assertEqual("xhttp-reality", commands[0][2])
+        self.assertIn("--xhttp-reality-domain", commands[0])
+        self.assertIn("--xhttp-reality-vless-encryption", commands[0])
 
     def test_partial_protocol_commands(self):
         server.KL_BIN = "/usr/local/bin/kl"

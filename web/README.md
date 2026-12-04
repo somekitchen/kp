@@ -14,6 +14,7 @@ Open `http://127.0.0.1:8787` or use the SSH tunnel printed by the installer.
 
 - Overview with service, certificate, node, BBR, and recent activity status.
 - Deployment wizard with protocol selection, domain validation, pre-flight checks, and a simulated task timeline.
+- Protocol targets include XHTTP, REALITY, XHTTP + REALITY, and AnyTLS.
 - Node inventory with credential masking and URI/config actions.
 - Client export preview for URI lists, Clash, Surge, and JSON.
 - Runtime log console.

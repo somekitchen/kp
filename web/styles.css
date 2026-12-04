@@ -280,7 +280,7 @@ button:focus-visible, input:focus-visible {
 .card-heading h2 { margin: 0 0 3px; font-size: 16px; letter-spacing: -0.025em; }
 .card-heading p:not(.eyebrow) { margin: 0; color: #8a96a6; font-size: 10px; }
 .shortcut-hint { min-width: 21px; height: 21px; display: grid; place-items: center; border: 1px solid #e1e7ee; border-radius: 5px; color: #a0aab7; font-family: var(--mono); font-size: 9px; }
-.protocol-quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-top: 19px; }
+.protocol-quick-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-top: 19px; }
 .protocol-quick { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 12px; border: 1px solid #e8edf3; border-radius: 11px; background: #fbfcfd; cursor: pointer; text-align: left; transition: border 150ms ease, transform 150ms ease, background 150ms ease; }
 .protocol-quick:hover { transform: translateY(-2px); border-color: #cfdad8; background: #fff; }
 .protocol-quick .icon { width: 13px; height: 13px; color: #a2acb9; }
@@ -290,6 +290,7 @@ button:focus-visible, input:focus-visible {
 .protocol-symbol { width: 30px; height: 30px; display: inline-grid; place-items: center; flex: 0 0 auto; border-radius: 8px; font-size: 11px; font-weight: 850; letter-spacing: -0.03em; }
 .protocol-symbol.sm { width: 28px; height: 28px; font-size: 9px; }
 .protocol-symbol.xhttp { color: #087b67; background: #e5f8f2; }
+.protocol-symbol.xhttp-reality { color: #0f6f8e; background: #e6f7fb; font-size: 9px; }
 .protocol-symbol.reality { color: #4c5ac2; background: #edf0ff; }
 .protocol-symbol.anytls { color: #886d1b; background: #fff7df; }
 .system-card { padding: 20px; }
@@ -358,7 +359,7 @@ button:focus-visible, input:focus-visible {
 .deploy-layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 15px; align-items: start; }
 .deploy-main { display: flex; flex-direction: column; gap: 14px; }
 .form-card { padding: 21px; }
-.protocol-select-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 17px; }
+.protocol-select-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 17px; }
 .protocol-select { position: relative; min-height: 128px; padding: 17px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; border: 1px solid #e5eaf0; border-radius: 12px; background: #fbfcfd; text-align: left; cursor: pointer; transition: 160ms ease; }
 .protocol-select:hover { transform: translateY(-2px); border-color: #ccd9d6; background: #fff; }
 .protocol-select.selected { border-color: #7fd7c8; box-shadow: inset 0 0 0 1px rgba(18, 181, 154, 0.16), 0 6px 18px rgba(18, 181, 154, 0.06); background: #fbfffe; }
@@ -562,6 +563,7 @@ button:focus-visible, input:focus-visible {
   .deploy-layout { grid-template-columns: minmax(0, 1fr) 300px; }
   .node-inventory-grid, .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .export-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .protocol-quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 900px) {

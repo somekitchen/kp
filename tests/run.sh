@@ -269,6 +269,14 @@ SCRIPT
     bash "${ROOT_DIR}/scripts/kl.sh" install xhttp --repair-existing
   assert_eq $'install\n--mode\nxhttp\n--no-install-cli\n--repair-existing' "$(cat "${args_file}")"
 
+  local xr_args_file="${TMP_ROOT}/route-xhttp-reality-args"
+  KL_ARGS_FILE="${xr_args_file}" KL_DEPLOY_SCRIPT="${fake_deploy}" \
+    bash "${ROOT_DIR}/scripts/kl.sh" install xhttp-reality \
+      --xhttp-reality-domain xr.example.com \
+      --xhttp-reality-vless-encryption 1 \
+      --xhttp-reality-vless-auth mlkem
+  assert_eq $'install\n--mode\nxhttp-reality\n--no-install-cli\n--xhttp-reality-domain\nxr.example.com\n--xhttp-reality-vless-encryption\n1\n--xhttp-reality-vless-auth\nmlkem' "$(cat "${xr_args_file}")"
+
   local output rc
   set +e
   output="$(bash "${ROOT_DIR}/scripts/kl.sh" install web 2>&1)"
@@ -500,6 +508,20 @@ test_config_builders() {
         flow: "xtls-rprx-vision",
         site_variant: 2
       },
+      xhttp_reality: {
+        domain: "xr.example.com",
+        uuid: "33333333-3333-4333-8333-333333333333",
+        node_name: "XR",
+        port: 8448,
+        path: "/xr/",
+        private_key: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        public_key: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        short_id: "aabb",
+        encryption: "mlkem768x25519plus.test-client",
+        decryption: "mlkem768x25519plus.test-server",
+        vless_auth: "mlkem",
+        site_variant: 4
+      },
       anytls: {
         domain: "a.example.com",
         password: "abcdefghijklmnopqrstuvwx",
@@ -510,9 +532,113 @@ test_config_builders() {
     }' >"${state}"
     # shellcheck disable=SC1091
     source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
-    build_xray_config_json "${state}" | jq -e '.inbounds | length == 2' >/dev/null
+    build_xray_config_json "${state}" | jq -e '.inbounds | length == 3' >/dev/null
+    build_xray_config_json "${state}" | jq -e '
+      .inbounds[] | select(.tag == "xhttp-reality-in") |
+      .streamSettings.network == "xhttp" and
+      .streamSettings.security == "reality" and
+      .streamSettings.xhttpSettings.path == "/xr/" and
+      .streamSettings.realitySettings.dest == "127.0.0.1:8446"
+    ' >/dev/null
     build_anytls_config_json a.example.com secret1234567890 8445 /tmp/full.pem /tmp/key.pem \
       | jq -e '.inbounds[0].type == "anytls"' >/dev/null
+  )
+}
+
+test_xhttp_reality_client() {
+  (
+    local state="${TMP_ROOT}/xhttp-reality-state.json"
+    local clients="${TMP_ROOT}/xhttp-reality-clients"
+    local uri
+    mkdir -p "${clients}"
+    jq -n '{
+      xhttp_reality: {
+        domain: "xr.example.com",
+        uuid: "33333333-3333-4333-8333-333333333333",
+        node_name: "XR",
+        port: 8448,
+        path: "/xr/",
+        public_key: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        short_id: "aabb",
+        encryption: "mlkem768x25519plus.test-client",
+        decryption: "mlkem768x25519plus.test-server",
+        vless_auth: "mlkem"
+      }
+    }' >"${state}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    NEW_STATE_FILE="${state}"
+    CLIENT_DIR="${clients}"
+    write_xhttp_reality_client
+    uri="$(cat "${clients}/xhttp-reality-xr.example.com.uri")"
+    grep -Fq 'security=reality' <<<"${uri}"
+    grep -Fq 'type=xhttp' <<<"${uri}"
+    grep -Fq 'encryption=mlkem768x25519plus.test-client' <<<"${uri}"
+    if grep -Fq 'flow=xtls-rprx-vision' <<<"${uri}"; then
+      fail "XHTTP + REALITY client unexpectedly uses Vision"
+    fi
+    grep -Fq 'reality-opts:' "${clients}/xhttp-reality-xr.example.com.yaml"
+    grep -Fq 'network: xhttp' "${clients}/xhttp-reality-xr.example.com.yaml"
+    grep -Fq 'encryption: mlkem768x25519plus.test-client' "${clients}/xhttp-reality-xr.example.com.yaml"
+  )
+}
+
+test_xhttp_reality_encryption_reuse() {
+  (
+    local existing
+    existing='{"domain":"xr.example.com","uuid":"33333333-3333-4333-8333-333333333333","encryption":"mlkem768x25519plus.test-client","decryption":"mlkem768x25519plus.test-server","vless_auth":"mlkem"}'
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    XHTTP_REALITY_VLESS_ENCRYPTION=1
+    XHTTP_REALITY_VLESS_AUTH_EXPLICIT=0
+    FORCE_XHTTP_REALITY_KEY_ROTATION=0
+    assert_eq "${existing}" "$(prepare_xhttp_reality_vless_encryption "${existing}")"
+
+    local rc
+    set +e
+    (
+      XHTTP_REALITY_VLESS_ENCRYPTION=0
+      FORCE_XHTTP_REALITY_KEY_ROTATION=0
+      prepare_xhttp_reality_vless_encryption "${existing}" >/dev/null 2>&1
+    )
+    rc=$?
+    set -e
+    assert_eq 1 "${rc}"
+
+    XHTTP_REALITY_VLESS_ENCRYPTION=0
+    FORCE_XHTTP_REALITY_KEY_ROTATION=1
+    prepare_xhttp_reality_vless_encryption "${existing}" \
+      | jq -e '.encryption == null and .decryption == null and .vless_auth == null' >/dev/null
+  )
+}
+
+test_xhttp_reality_nginx() {
+  (
+    local base="${TMP_ROOT}/xhttp-reality-nginx"
+    local state="${base}/state.json"
+    local sites_available="${base}/sites-available"
+    local sites_enabled="${base}/sites-enabled"
+    local config
+    mkdir -p "${sites_available}" "${sites_enabled}" "${base}/www" "${base}/acme"
+    jq -n '{xhttp_reality:{domain:"xr.example.com",port:8448}}' >"${state}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    dpkg() { return 0; }
+    NEW_STATE_FILE="${state}"
+    NGINX_SITES_AVAILABLE="${sites_available}"
+    NGINX_SITES_ENABLED="${sites_enabled}"
+    NGINX_HTTPS_FALLBACK_PORT=8446
+    NGINX_VER=1.26.0
+    WEB_ROOT="${base}/www"
+    ACME_ROOT="${base}/acme"
+    render_xhttp_reality_nginx >/dev/null
+    config="${sites_available}/proxy-stack-xhttp-reality-xr.example.com.conf"
+    grep -Fq 'listen 127.0.0.1:8446 ssl;' "${config}"
+    grep -Fq 'server_name xr.example.com;' "${config}"
+    grep -Fq "root ${WEB_ROOT}/xr.example.com;" "${config}"
+    if grep -Fq 'proxy_protocol' "${config}"; then
+      fail "XHTTP + REALITY local Nginx fallback must not require PROXY protocol"
+    fi
   )
 }
 
@@ -523,6 +649,7 @@ test_list_export() {
     local output
     mkdir -p "${clients}"
     printf 'vless://xhttp-uri\n' >"${clients}/xhttp-x.example.com.uri"
+    printf 'vless://xhttp-reality-uri\n' >"${clients}/xhttp-reality-xr.example.com.uri"
     printf 'vless://reality-uri\n' >"${clients}/reality-r.example.com.uri"
     printf 'anytls://anytls-uri\n' >"${clients}/anytls-a.example.com.uri"
 
@@ -532,7 +659,7 @@ test_list_export() {
     output="$(export_list_content)"
 
     assert_eq \
-      $'vless://xhttp-uri\nvless://reality-uri\nanytls://anytls-uri' \
+      $'vless://xhttp-uri\nvless://xhttp-reality-uri\nvless://reality-uri\nanytls://anytls-uri' \
       "${output}"
   )
 }
@@ -541,8 +668,10 @@ test_protocol_scope() {
   (
     local state="${TMP_ROOT}/scope-state.json"
     local anytls_state="${TMP_ROOT}/scope-anytls-state.json"
+    local xhttp_reality_state="${TMP_ROOT}/scope-xhttp-reality-state.json"
     printf '%s\n' '{"xhttp":{"domain":"x.example.com"},"reality":null,"anytls":null}' >"${state}"
     printf '%s\n' '{"xhttp":null,"reality":null,"anytls":{"domain":"a.example.com"}}' >"${anytls_state}"
+    printf '%s\n' '{"xhttp":null,"reality":null,"xhttp_reality":{"domain":"xr.example.com"},"anytls":null}' >"${xhttp_reality_state}"
     # shellcheck disable=SC1091
     source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
     NEW_STATE_FILE="${state}"
@@ -564,6 +693,18 @@ test_protocol_scope() {
     fi
     REPAIR_EXISTING=1
     anytls_is_in_scope || fail "repair-existing should include existing AnyTLS nodes"
+
+    NEW_STATE_FILE="${xhttp_reality_state}"
+    STATE_FILE="${xhttp_reality_state}"
+    MODE=xhttp-reality
+    REPAIR_EXISTING=0
+    xray_is_in_scope || fail "XHTTP + REALITY install should manage Xray"
+    install_uses_protocol xhttp-reality || fail "XHTTP + REALITY protocol scope is missing"
+    install_uses_https_fallback || fail "XHTTP + REALITY should use the local HTTPS fallback"
+    assert_eq "xr.example.com" "$(managed_domains_for_mode "${xhttp_reality_state}")"
+    if anytls_is_in_scope; then
+      fail "XHTTP + REALITY-only install unexpectedly manages AnyTLS"
+    fi
   )
 }
 
@@ -710,6 +851,9 @@ run_test 'secret redaction' test_secret_redaction
 run_test 'process lock' test_process_lock
 run_test 'certificate renewal detection' test_certificate_renewal_detection
 run_test 'config builders' test_config_builders
+run_test 'xhttp reality client' test_xhttp_reality_client
+run_test 'xhttp reality encryption reuse' test_xhttp_reality_encryption_reuse
+run_test 'xhttp reality nginx fallback' test_xhttp_reality_nginx
 run_test 'list export' test_list_export
 run_test 'protocol scope' test_protocol_scope
 run_test 'uninstall xhttp reality state' test_uninstall_xhttp_reality_state

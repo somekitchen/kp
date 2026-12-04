@@ -147,6 +147,7 @@
               </div>
               <div class="protocol-quick-grid">
                 <button class="protocol-quick" data-quick-protocol="xhttp"><span class="protocol-symbol xhttp">X</span><span><strong>XHTTP</strong><small>Nginx TLS + packet-up</small></span><svg class="icon"><use href="#i-arrow"/></svg></button>
+                <button class="protocol-quick" data-quick-protocol="xhttp-reality"><span class="protocol-symbol xhttp-reality">XR</span><span><strong>XHTTP-REALITY</strong><small>XHTTP + REALITY + ML-KEM</small></span><svg class="icon"><use href="#i-arrow"/></svg></button>
                 <button class="protocol-quick" data-quick-protocol="reality"><span class="protocol-symbol reality">R</span><span><strong>REALITY</strong><small>VLESS TCP + REALITY</small></span><svg class="icon"><use href="#i-arrow"/></svg></button>
                 <button class="protocol-quick" data-quick-protocol="anytls"><span class="protocol-symbol anytls">A</span><span><strong>AnyTLS</strong><small>sing-box · TLS</small></span><svg class="icon"><use href="#i-arrow"/></svg></button>
               </div>
@@ -218,6 +219,7 @@
                 <div class="card-heading compact"><div><p class="eyebrow">PROTOCOLS</p><h2>选择部署协议</h2><p>可以同时选择多种协议，每个协议使用独立域名。</p></div></div>
                 <div class="protocol-select-grid">
                   <button class="protocol-select selected" data-protocol="xhttp"><span class="check-indicator"><svg class="icon"><use href="#i-check"/></svg></span><span class="protocol-symbol xhttp">X</span><strong>XHTTP</strong><small>Nginx TLS + XHTTP packet-up</small><em>推荐</em></button>
+                  <button class="protocol-select selected" data-protocol="xhttp-reality"><span class="check-indicator"><svg class="icon"><use href="#i-check"/></svg></span><span class="protocol-symbol xhttp-reality">XR</span><strong>XHTTP-REALITY</strong><small>XHTTP + REALITY + 量子加密</small><em>新品</em></button>
                   <button class="protocol-select selected" data-protocol="reality"><span class="check-indicator"><svg class="icon"><use href="#i-check"/></svg></span><span class="protocol-symbol reality">R</span><strong>REALITY</strong><small>VLESS TCP + REALITY</small></button>
                   <button class="protocol-select selected" data-protocol="anytls"><span class="check-indicator"><svg class="icon"><use href="#i-check"/></svg></span><span class="protocol-symbol anytls">A</span><strong>AnyTLS</strong><small>sing-box TLS</small></button>
                 </div>
@@ -227,6 +229,7 @@
                 <div class="card-heading compact"><div><p class="eyebrow">NETWORK</p><h2>域名与证书</h2></div></div>
                 <div class="form-grid">
                   <label class="field protocol-field" data-field="xhttp"><span>XHTTP 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="x.example.com" placeholder="xhttp.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
+                  <label class="field protocol-field" data-field="xhttp-reality"><span>XHTTP-REALITY 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="xr.example.com" placeholder="xr.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
                   <label class="field protocol-field" data-field="reality"><span>REALITY 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="r.example.com" placeholder="reality.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
                   <label class="field protocol-field" data-field="anytls"><span>AnyTLS 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="a.example.com" placeholder="anytls.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
                   <label class="field"><span>Let's Encrypt 邮箱 <em>建议填写</em></span><div class="input-wrap"><svg class="icon"><use href="#i-cert"/></svg><input id="deployEmail" type="email" value="admin@example.com" placeholder="you@example.com" spellcheck="false"></div><small class="field-hint">用于证书到期通知，不会公开显示</small></label>

@@ -418,8 +418,15 @@ def system_info():
 def collect_nodes():
     state = read_json(STATE_FILE, {}) or {}
     nodes = []
-    for protocol, credential_field in (("xhttp", "uuid"), ("reality", "uuid"), ("anytls", "password")):
+    for protocol, credential_field in (
+        ("xhttp", "uuid"),
+        ("xhttp-reality", "uuid"),
+        ("reality", "uuid"),
+        ("anytls", "password"),
+    ):
         node = state.get(protocol)
+        if not isinstance(node, dict) and protocol == "xhttp-reality":
+            node = state.get("xhttp_reality")
         if not isinstance(node, dict):
             continue
         domain = str(node.get("domain", ""))
@@ -440,7 +447,7 @@ def collect_nodes():
                 "path": node.get("path"),
                 "flow": node.get("flow"),
                 "status": "running" if service_state(
-                    "xray-proxy-stack.service" if protocol in ("xhttp", "reality") else "sing-box-anytls.service"
+                    "xray-proxy-stack.service" if protocol in ("xhttp", "reality", "xhttp-reality") else "sing-box-anytls.service"
                 ) == "active" else "stopped",
                 "uri": uri,
                 "cert_expires": certificate_expiry(domain),
@@ -489,7 +496,7 @@ def build_install_commands(payload):
     protocols = payload.get("protocols")
     if not isinstance(protocols, list) or not protocols:
         raise ValueError("至少选择一种协议")
-    allowed = {"xhttp", "reality", "anytls"}
+    allowed = {"xhttp", "reality", "xhttp-reality", "anytls"}
     protocols = [item for item in protocols if item in allowed]
     protocols = list(dict.fromkeys(protocols))
     if not protocols or set(protocols) - allowed:
@@ -510,7 +517,7 @@ def build_install_commands(payload):
 
     def common_args(target):
         args = [KL_BIN, "install", target]
-        for protocol in ("xhttp", "reality", "anytls"):
+        for protocol in ("xhttp", "reality", "xhttp-reality", "anytls"):
             if protocol in domains:
                 args.extend(["--" + protocol + "-domain", domains[protocol]])
         if email:
@@ -519,11 +526,19 @@ def build_install_commands(payload):
             args.extend(["--xhttp-vless-encryption", encryption])
             if encryption == "1":
                 args.extend(["--xhttp-vless-auth", auth])
+        if "xhttp-reality" in domains:
+            args.extend(["--xhttp-reality-vless-encryption", encryption])
+            if encryption == "1":
+                args.extend(["--xhttp-reality-vless-auth", auth])
         return args
 
     if set(protocols) == allowed:
         return [common_args("all")]
-    return [common_args(protocol) for protocol in ("xhttp", "reality", "anytls") if protocol in domains]
+    return [
+        common_args(protocol)
+        for protocol in ("xhttp", "reality", "xhttp-reality", "anytls")
+        if protocol in domains
+    ]
 
 
 class App:
@@ -698,7 +713,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/uninstall":
                 target = str(payload.get("target", ""))
-                if target not in ("all", "xhttp", "reality", "anytls"):
+                if target not in ("all", "xhttp", "reality", "xhttp-reality", "anytls"):
                     raise ValueError("卸载目标不合法")
                 job_id = APP.jobs.create("卸载 " + target, [[KL_BIN, "uninstall", target, "--yes"]])
                 self.send_json(HTTPStatus.ACCEPTED, {"job_id": job_id})
