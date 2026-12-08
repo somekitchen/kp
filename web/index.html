@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101b2d">
+  <title>kp Control · 代理栈管理</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true">
+    <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol>
+    <symbol id="i-rocket" viewBox="0 0 24 24"><path d="M14 5c2.2-2.2 4.7-2.5 5.8-2.4.1 1.1-.2 3.6-2.4 5.8l-3.2 3.2-4.8-4.8L14 5Z"/><path d="m9.4 6.8-4.7.9-1.4 3.1 5.1.9M17.2 14.6l-.9 4.7-3.1 1.4-.9-5.1M6 18l-2 2M11 20l-1 1M4 13l-1 1"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h7M11 17h7"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 20h14"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 20h14"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.7 2.9 8.1 7 10 4.1-1.9 7-5.3 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-cert" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="14" rx="2"/><path d="M8 21v-4M16 21v-4M8 21h8M8 8h8M8 12h5"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/></symbol>
+    <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 3 2.8 20h18.4L12 3Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  </svg>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-row">
+        <a class="brand" href="#" data-nav="overview" aria-label="kp Control 首页">
+          <span class="brand-mark">kp</span>
+          <span class="brand-copy"><strong>kp Control</strong><small>Proxy stack</small></span>
+        </a>
+        <button class="icon-button sidebar-close" id="sidebarClose" aria-label="关闭菜单">
+          <svg class="icon"><use href="#i-close"/></svg>
+        </button>
+      </div>
+
+      <div class="server-switcher">
+        <span class="server-dot"></span>
+        <div><small>当前服务器</small><strong>Tokyo-01</strong></div>
+        <span class="server-region">JP</span>
+      </div>
+
+      <nav class="nav" aria-label="主导航">
+        <p class="nav-label">工作台</p>
+        <button class="nav-item active" data-nav="overview">
+          <svg class="icon"><use href="#i-grid"/></svg><span>概览</span>
+        </button>
+        <button class="nav-item" data-nav="deploy">
+          <svg class="icon"><use href="#i-rocket"/></svg><span>部署节点</span>
+        </button>
+        <button class="nav-item" data-nav="nodes">
+          <svg class="icon"><use href="#i-server"/></svg><span>节点管理</span><span class="nav-count" id="navNodeCount">0</span>
+        </button>
+        <button class="nav-item" data-nav="export">
+          <svg class="icon"><use href="#i-export"/></svg><span>配置导出</span>
+        </button>
+        <p class="nav-label nav-label-spaced">系统</p>
+        <button class="nav-item" data-nav="logs">
+          <svg class="icon"><use href="#i-terminal"/></svg><span>运行日志</span>
+        </button>
+        <button class="nav-item" data-nav="settings">
+          <svg class="icon"><use href="#i-settings"/></svg><span>系统设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="health-mini">
+          <div class="health-mini-head"><span>服务健康</span><strong id="serviceHealthCount">0 / 3</strong></div>
+          <div class="health-track"><span id="serviceHealthBar"></span></div>
+          <small id="serviceHealthText">等待连接</small>
+        </div>
+        <div class="admin-row">
+          <span class="avatar">ZC</span>
+          <div><strong id="currentUsername">zcc20136773</strong><small>管理员</small></div>
+          <button class="icon-button" aria-label="账户菜单"><svg class="icon"><use href="#i-chevron"/></svg></button>
+        </div>
+        <div class="version-row"><span>kp 0.3.0</span><span class="prototype-badge">WEB MVP</span></div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-button mobile-menu" id="mobileMenu" aria-label="打开菜单"><svg class="icon"><use href="#i-menu"/></svg></button>
+          <div class="breadcrumb"><span>控制台</span><svg class="icon"><use href="#i-chevron"/></svg><strong id="breadcrumbCurrent">概览</strong></div>
+        </div>
+        <div class="topbar-right">
+          <span class="environment-badge"><span></span>生产环境</span>
+          <button class="topbar-action" data-nav="logs"><svg class="icon"><use href="#i-terminal"/></svg><span>实时日志</span></button>
+          <button class="icon-button notification-button" aria-label="通知"><span></span><svg class="icon"><use href="#i-activity"/></svg></button>
+          <span class="topbar-divider"></span>
+          <span class="topbar-time" id="liveClock">--:--:--</span>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <section class="view active" data-view="overview">
+          <div class="page-head overview-head">
+            <div>
+              <p class="eyebrow">SERVER OVERVIEW</p>
+              <h1 id="overviewTitle">代理栈运行正常</h1>
+              <p class="page-subtitle" id="overviewSubtitle">正在读取服务器状态...</p>
+            </div>
+            <div class="page-actions">
+              <button class="button secondary" id="runDoctor"><svg class="icon"><use href="#i-activity"/></svg>运行诊断</button>
+              <button class="button primary" data-nav="deploy"><svg class="icon"><use href="#i-rocket"/></svg>部署新节点</button>
+            </div>
+          </div>
+
+          <div class="status-grid">
+            <article class="status-card">
+              <div class="status-card-top"><span class="service-icon nginx">N</span><span class="status-pill success" id="nginxStatus"><i></i>运行中</span></div>
+              <div><small>入口网关</small><h3>Nginx</h3><p>SNI 分流 · :80 / :443</p></div>
+              <div class="sparkline" aria-hidden="true"><span style="--h:35%"></span><span style="--h:55%"></span><span style="--h:42%"></span><span style="--h:70%"></span><span style="--h:58%"></span><span style="--h:82%"></span><span style="--h:74%"></span><span style="--h:92%"></span></div>
+            </article>
+            <article class="status-card">
+              <div class="status-card-top"><span class="service-icon xray">X</span><span class="status-pill success" id="xrayStatus"><i></i>运行中</span></div>
+              <div><small>代理内核</small><h3>Xray</h3><p>XHTTP + REALITY</p></div>
+              <div class="metric-row"><span>运行时长</span><strong>18d 06h</strong></div>
+            </article>
+            <article class="status-card">
+              <div class="status-card-top"><span class="service-icon singbox">S</span><span class="status-pill success" id="singboxStatus"><i></i>运行中</span></div>
+              <div><small>代理内核</small><h3>sing-box</h3><p>AnyTLS · :8445</p></div>
+              <div class="metric-row"><span>运行时长</span><strong>18d 06h</strong></div>
+            </article>
+            <article class="status-card certificate-card">
+              <div class="status-card-top"><span class="service-icon cert"><svg class="icon"><use href="#i-cert"/></svg></span><span class="status-pill neutral">自动续期</span></div>
+              <div><small>TLS 证书</small><h3 id="certificateDays">64 天</h3><p id="certificateSummary">3 张证书 · 状态正常</p></div>
+              <div class="certificate-track"><span></span></div>
+            </article>
+          </div>
+
+          <div class="content-grid overview-grid">
+            <article class="card deployment-card">
+              <div class="card-heading">
+                <div><p class="eyebrow">QUICK DEPLOY</p><h2>快速部署</h2><p>选择一种协议，生成安全配置并启动服务。</p></div>
+                <span class="shortcut-hint">D</span>
+              </div>
+              <div class="protocol-quick-grid">
+                <button class="protocol-quick" data-quick-protocol="xhttp"><span class="protocol-symbol xhttp">X</span><span><strong>XHTTP</strong><small>Nginx TLS + packet-up</small></span><svg class="icon"><use href="#i-arrow"/></svg></button>
+                <button class="protocol-quick" data-quick-protocol="xhttp-reality"><span class="protocol-symbol xhttp-reality">XR</span><span><strong>XHTTP-REALITY</strong><small>XHTTP + REALITY + ML-KEM</small></span><svg class="icon"><use href="#i-arrow"/></svg></button>
+                <button class="protocol-quick" data-quick-protocol="reality"><span class="protocol-symbol reality">R</span><span><strong>REALITY</strong><small>VLESS TCP + REALITY</small></span><svg class="icon"><use href="#i-arrow"/></svg></button>
+                <button class="protocol-quick" data-quick-protocol="anytls"><span class="protocol-symbol anytls">A</span><span><strong>AnyTLS</strong><small>sing-box · TLS</small></span><svg class="icon"><use href="#i-arrow"/></svg></button>
+              </div>
+            </article>
+
+            <article class="card system-card">
+              <div class="card-heading compact"><div><p class="eyebrow">SYSTEM</p><h2>系统状态</h2></div><button class="text-button" data-nav="settings">管理 <svg class="icon"><use href="#i-chevron"/></svg></button></div>
+              <div class="system-list">
+                <div class="system-row"><span class="system-label"><i class="dot green"></i>BBR 拥塞控制</span><strong class="success-text" id="bbrStatus">已启用</strong></div>
+                <div class="system-row"><span class="system-label"><i class="dot blue"></i>操作系统</span><strong id="systemOs">未知</strong></div>
+                <div class="system-row"><span class="system-label"><i class="dot amber"></i>磁盘使用率</span><div class="mini-progress"><span id="diskProgress" style="width:0%"></span></div><strong id="diskPercent">-</strong></div>
+                <div class="system-row"><span class="system-label"><i class="dot purple"></i>内存占用</span><div class="mini-progress purple"><span id="memoryProgress" style="width:0%"></span></div><strong id="memoryPercent">-</strong></div>
+                <div class="system-row"><span class="system-label"><i class="dot green"></i>Certbot 定时器</span><strong class="success-text" id="certbotStatus">运行中</strong></div>
+              </div>
+            </article>
+          </div>
+
+          <article class="card nodes-card">
+            <div class="card-heading compact">
+              <div><p class="eyebrow">ACTIVE NODES</p><h2>节点概览</h2></div>
+              <button class="text-button" data-nav="nodes">查看全部 <svg class="icon"><use href="#i-chevron"/></svg></button>
+            </div>
+            <div class="node-table-wrap">
+              <table class="node-table">
+                <thead><tr><th>节点</th><th>协议</th><th>公网地址</th><th>状态</th><th>证书</th><th></th></tr></thead>
+                <tbody id="overviewNodeRows">
+                  <tr><td><div class="node-name"><span class="protocol-symbol sm xhttp">X</span><span><strong>XHTTP-EXAMPLE</strong><small>packet-up</small></span></div></td><td><span class="tag">XHTTP</span></td><td><code>x.example.com:443</code></td><td><span class="status-inline"><i></i>运行中</span></td><td><span class="cert-days">剩余 64 天</span></td><td><div class="row-actions"><button class="icon-button copy-node" data-copy="vless://xhttp-demo" aria-label="复制 URI"><svg class="icon"><use href="#i-copy"/></svg></button><button class="icon-button" aria-label="下载配置"><svg class="icon"><use href="#i-download"/></svg></button></div></td></tr>
+                  <tr><td><div class="node-name"><span class="protocol-symbol sm reality">R</span><span><strong>REALITY-EXAMPLE</strong><small>xtls-rprx-vision</small></span></div></td><td><span class="tag">REALITY</span></td><td><code>r.example.com:443</code></td><td><span class="status-inline"><i></i>运行中</span></td><td><span class="cert-days">剩余 64 天</span></td><td><div class="row-actions"><button class="icon-button copy-node" data-copy="vless://reality-demo" aria-label="复制 URI"><svg class="icon"><use href="#i-copy"/></svg></button><button class="icon-button" aria-label="下载配置"><svg class="icon"><use href="#i-download"/></svg></button></div></td></tr>
+                  <tr><td><div class="node-name"><span class="protocol-symbol sm anytls">A</span><span><strong>ANYTLS-EXAMPLE</strong><small>AnyTLS over TLS</small></span></div></td><td><span class="tag">AnyTLS</span></td><td><code>a.example.com:443</code></td><td><span class="status-inline"><i></i>运行中</span></td><td><span class="cert-days">剩余 64 天</span></td><td><div class="row-actions"><button class="icon-button copy-node" data-copy="anytls://demo" aria-label="复制 URI"><svg class="icon"><use href="#i-copy"/></svg></button><button class="icon-button" aria-label="下载配置"><svg class="icon"><use href="#i-download"/></svg></button></div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
+          <div class="content-grid lower-grid">
+            <article class="card activity-card">
+              <div class="card-heading compact"><div><p class="eyebrow">ACTIVITY</p><h2>最近操作</h2></div><button class="text-button" data-nav="logs">全部日志 <svg class="icon"><use href="#i-chevron"/></svg></button></div>
+              <div class="activity-list">
+                <div class="activity-item"><span class="activity-icon success"><svg class="icon"><use href="#i-check"/></svg></span><div><strong>健康检查完成</strong><p>Nginx、Xray、sing-box 全部通过</p></div><time>12 秒前</time></div>
+                <div class="activity-item"><span class="activity-icon xray"><svg class="icon"><use href="#i-server"/></svg></span><div><strong>REALITY 配置已更新</strong><p>证书与 Nginx 回落站点重新加载</p></div><time>2 小时前</time></div>
+                <div class="activity-item"><span class="activity-icon info"><svg class="icon"><use href="#i-cert"/></svg></span><div><strong>证书续期检查通过</strong><p>3 张证书均成功完成 dry-run</p></div><time>昨天</time></div>
+              </div>
+            </article>
+            <article class="card security-card">
+              <div class="security-icon"><svg class="icon"><use href="#i-shield"/></svg></div>
+              <div><p class="eyebrow">SECURITY POSTURE</p><h2>安全状态良好</h2><p>所有服务均以独立用户运行，配置文件权限正常，公网仅开放 80/443。</p></div>
+              <button class="button secondary small" id="securityDetails">查看详情 <svg class="icon"><use href="#i-arrow"/></svg></button>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" data-view="deploy">
+          <div class="page-head">
+            <div><p class="eyebrow">DEPLOYMENT WIZARD</p><h1>部署节点</h1><p class="page-subtitle">配置协议与域名，系统将完成环境检查、证书申请、服务启动和健康验证。</p></div>
+            <span class="prototype-badge large">模拟部署流程</span>
+          </div>
+
+          <div class="wizard-steps">
+            <div class="wizard-step active"><span>01</span><div><strong>连接检查</strong><small>DNS、端口与系统环境</small></div></div>
+            <div class="wizard-connector"></div>
+            <div class="wizard-step"><span>02</span><div><strong>节点配置</strong><small>协议、域名与加密选项</small></div></div>
+            <div class="wizard-connector"></div>
+            <div class="wizard-step"><span>03</span><div><strong>执行部署</strong><small>申请证书并启动服务</small></div></div>
+          </div>
+
+          <div class="deploy-layout">
+            <div class="deploy-main">
+              <article class="card form-card">
+                <div class="card-heading compact"><div><p class="eyebrow">PROTOCOLS</p><h2>选择部署协议</h2><p>可以同时选择多种协议，每个协议使用独立域名。</p></div></div>
+                <div class="protocol-select-grid">
+                  <button class="protocol-select selected" data-protocol="xhttp"><span class="check-indicator"><svg class="icon"><use href="#i-check"/></svg></span><span class="protocol-symbol xhttp">X</span><strong>XHTTP</strong><small>Nginx TLS + XHTTP packet-up</small><em>推荐</em></button>
+                  <button class="protocol-select selected" data-protocol="xhttp-reality"><span class="check-indicator"><svg class="icon"><use href="#i-check"/></svg></span><span class="protocol-symbol xhttp-reality">XR</span><strong>XHTTP-REALITY</strong><small>XHTTP + REALITY + 量子加密</small><em>新品</em></button>
+                  <button class="protocol-select selected" data-protocol="reality"><span class="check-indicator"><svg class="icon"><use href="#i-check"/></svg></span><span class="protocol-symbol reality">R</span><strong>REALITY</strong><small>VLESS TCP + REALITY</small></button>
+                  <button class="protocol-select selected" data-protocol="anytls"><span class="check-indicator"><svg class="icon"><use href="#i-check"/></svg></span><span class="protocol-symbol anytls">A</span><strong>AnyTLS</strong><small>sing-box TLS</small></button>
+                </div>
+              </article>
+
+              <article class="card form-card">
+                <div class="card-heading compact"><div><p class="eyebrow">NETWORK</p><h2>域名与证书</h2></div></div>
+                <div class="form-grid">
+                  <label class="field protocol-field" data-field="xhttp"><span>XHTTP 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="x.example.com" placeholder="xhttp.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
+                  <label class="field protocol-field" data-field="xhttp-reality"><span>XHTTP-REALITY 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="xr.example.com" placeholder="xr.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
+                  <label class="field protocol-field" data-field="reality"><span>REALITY 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="r.example.com" placeholder="reality.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
+                  <label class="field protocol-field" data-field="anytls"><span>AnyTLS 域名 <em>必填</em></span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input type="text" value="a.example.com" placeholder="anytls.example.com" spellcheck="false"></div><small class="field-hint success"><svg class="icon"><use href="#i-check"/></svg>DNS 已指向 45.***.12.8</small></label>
+                  <label class="field"><span>Let's Encrypt 邮箱 <em>建议填写</em></span><div class="input-wrap"><svg class="icon"><use href="#i-cert"/></svg><input id="deployEmail" type="email" value="admin@example.com" placeholder="you@example.com" spellcheck="false"></div><small class="field-hint">用于证书到期通知，不会公开显示</small></label>
+                </div>
+                <div class="form-divider"></div>
+                <div class="toggle-row"><div><strong>XHTTP VLESS Encryption</strong><p>启用 ML-KEM-768 抗量子身份认证，仅支持新版 Xray/mihomo 客户端。</p></div><label class="switch"><input type="checkbox" id="vlessEncryption" checked><span></span></label></div>
+              </article>
+            </div>
+
+            <aside class="deploy-aside">
+              <article class="card check-card">
+                <p class="eyebrow">PRE-FLIGHT</p><h2>部署前检查</h2>
+                <div class="check-list">
+                  <div class="check-item done"><span><svg class="icon"><use href="#i-check"/></svg></span><div><strong>操作系统</strong><small>Debian 12 · aarch64</small></div></div>
+                  <div class="check-item done"><span><svg class="icon"><use href="#i-check"/></svg></span><div><strong>端口可用性</strong><small>80 / 443 未被占用</small></div></div>
+                  <div class="check-item done"><span><svg class="icon"><use href="#i-check"/></svg></span><div><strong>Nginx Stream</strong><small>模块已安装并可用</small></div></div>
+                  <div class="check-item done"><span><svg class="icon"><use href="#i-check"/></svg></span><div><strong>Certbot</strong><small>定时器运行正常</small></div></div>
+                </div>
+                <div class="deploy-summary"><span>将部署</span><strong id="selectionCount">3 个协议</strong></div>
+                <button class="button primary full" id="startDeploy"><svg class="icon"><use href="#i-rocket"/></svg>开始部署</button>
+                <p class="safe-note"><svg class="icon"><use href="#i-shield"/></svg>配置失败时会自动回滚到部署前状态</p>
+              </article>
+              <article class="card estimate-card"><span class="spark-icon"><svg class="icon"><use href="#i-spark"/></svg></span><div><strong>预计耗时 4–7 分钟</strong><p>主要时间用于依赖安装和证书签发。</p></div></article>
+            </aside>
+          </div>
+        </section>
+
+        <section class="view" data-view="nodes">
+          <div class="page-head">
+            <div><p class="eyebrow">NODE INVENTORY</p><h1>节点管理</h1><p class="page-subtitle">查看运行状态、复制客户端 URI，或下载对应客户端配置。</p></div>
+            <div class="page-actions"><button class="button secondary" id="toggleSecrets"><svg class="icon"><use href="#i-eye"/></svg>显示凭据</button><button class="button primary" data-nav="deploy"><svg class="icon"><use href="#i-rocket"/></svg>添加节点</button></div>
+          </div>
+          <div class="node-inventory-grid" id="nodeInventoryGrid">
+            <article class="node-detail-card"><div class="node-detail-head"><span class="protocol-symbol xhttp">X</span><div><span class="tag">XHTTP</span><h2>XHTTP-EXAMPLE</h2></div><span class="status-pill success"><i></i>运行中</span></div><div class="node-detail-body"><div><small>域名</small><strong>x.example.com</strong></div><div><small>公网端口</small><strong>443</strong></div><div><small>内部端口</small><strong>127.0.0.1:10880</strong></div><div><small>UUID</small><strong class="secret" data-secret="7f6d92c0-5db4-4d20-9c26-2f4ecab9a112">••••••••••••••••</strong></div><div><small>路径</small><strong>/7c91dd58d8f8/</strong></div><div><small>证书</small><strong class="success-text">剩余 64 天</strong></div></div><div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="vless://xhttp-demo"><svg class="icon"><use href="#i-copy"/></svg>复制 URI</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div></article>
+            <article class="node-detail-card"><div class="node-detail-head"><span class="protocol-symbol reality">R</span><div><span class="tag">REALITY</span><h2>REALITY-EXAMPLE</h2></div><span class="status-pill success"><i></i>运行中</span></div><div class="node-detail-body"><div><small>域名</small><strong>r.example.com</strong></div><div><small>公网端口</small><strong>443</strong></div><div><small>内部端口</small><strong>127.0.0.1:8444</strong></div><div><small>UUID</small><strong class="secret" data-secret="a8c13b56-8e02-47c1-bda3-efc178b39b71">••••••••••••••••</strong></div><div><small>Flow</small><strong>xtls-rprx-vision</strong></div><div><small>Short ID</small><strong>a7e9210c</strong></div></div><div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="vless://reality-demo"><svg class="icon"><use href="#i-copy"/></svg>复制 URI</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div></article>
+            <article class="node-detail-card"><div class="node-detail-head"><span class="protocol-symbol anytls">A</span><div><span class="tag">AnyTLS</span><h2>ANYTLS-EXAMPLE</h2></div><span class="status-pill success"><i></i>运行中</span></div><div class="node-detail-body"><div><small>域名</small><strong>a.example.com</strong></div><div><small>公网端口</small><strong>443</strong></div><div><small>内部端口</small><strong>127.0.0.1:8445</strong></div><div><small>密码</small><strong class="secret" data-secret="a9f8c17e-4b2d-4a4c-9d62-6b9fc8a91d10">••••••••••••••••</strong></div><div><small>ALPN</small><strong>h2, http/1.1</strong></div><div><small>证书</small><strong class="success-text">剩余 64 天</strong></div></div><div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="anytls://demo"><svg class="icon"><use href="#i-copy"/></svg>复制 URI</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div></article>
+          </div>
+        </section>
+
+        <section class="view" data-view="export">
+          <div class="page-head">
+            <div><p class="eyebrow">CLIENT EXPORT</p><h1>配置导出</h1><p class="page-subtitle">生成客户端配置或纯 URI 节点列表。导出的文件包含敏感凭据。</p></div>
+            <span class="security-badge"><svg class="icon"><use href="#i-lock"/></svg>敏感操作需管理员权限</span>
+          </div>
+          <div class="export-grid">
+            <button class="export-card" data-export="list"><span class="export-icon uri">URI</span><span><strong>节点列表</strong><small>每行一个 vless:// 或 anytls://</small></span><span class="export-meta">TXT</span></button>
+            <button class="export-card" data-export="clash"><span class="export-icon clash">C</span><span><strong>Clash / Mihomo</strong><small>proxies YAML 节点片段</small></span><span class="export-meta">YAML</span></button>
+            <button class="export-card" data-export="surge"><span class="export-icon surge">S</span><span><strong>Surge</strong><small>可直接粘贴的代理节点行</small></span><span class="export-meta">CONF</span></button>
+            <button class="export-card" data-export="json"><span class="export-icon json">{ }</span><span><strong>JSON</strong><small>结构化节点信息与凭据</small></span><span class="export-meta">JSON</span></button>
+          </div>
+          <article class="card export-preview-card">
+            <div class="card-heading compact"><div><p class="eyebrow">PREVIEW</p><h2 id="exportPreviewTitle">节点列表预览</h2></div><div class="page-actions"><button class="button secondary small" id="copyPreview"><svg class="icon"><use href="#i-copy"/></svg>复制</button><button class="button primary small" id="downloadPreview"><svg class="icon"><use href="#i-download"/></svg>下载</button></div></div>
+            <pre class="code-preview" id="exportPreview"><code>vless://7f6d92c0-5db4-4d20-9c26-2f4ecab9a112@x.example.com:443?encryption=mlkem768x25519plus...&amp;security=tls&amp;sni=x.example.com&amp;type=xhttp&amp;mode=packet-up#XHTTP-EXAMPLE
+vless://a8c13b56-8e02-47c1-bda3-efc178b39b71@r.example.com:443?encryption=none&amp;flow=xtls-rprx-vision&amp;security=reality&amp;sni=r.example.com&amp;type=tcp#REALITY-EXAMPLE
+anytls://example-password@a.example.com:443?security=tls&amp;sni=a.example.com&amp;fp=chrome#ANYTLS-EXAMPLE</code></pre>
+          </article>
+        </section>
+
+        <section class="view" data-view="logs">
+          <div class="page-head"><div><p class="eyebrow">RUNTIME LOGS</p><h1>运行日志</h1><p class="page-subtitle">查看服务启动、证书续期和最近部署任务输出。</p></div><div class="page-actions"><button class="button secondary" id="clearLogs">清空视图</button><button class="button primary" id="refreshLogs"><svg class="icon"><use href="#i-activity"/></svg>刷新日志</button></div></div>
+          <article class="card log-console-card">
+            <div class="log-toolbar"><div class="log-tabs"><button class="active">全部</button><button>部署</button><button>证书</button><button>系统</button></div><span class="live-indicator"><i></i>LIVE</span></div>
+            <div class="log-console" id="logConsole">
+              <div class="log-line"><time>13:24:08</time><span class="source nginx">nginx</span><p>configuration file /etc/nginx/nginx.conf test is successful</p></div>
+              <div class="log-line"><time>13:24:08</time><span class="source xray">xray</span><p>Xray config validation passed</p></div>
+              <div class="log-line"><time>13:24:09</time><span class="source singbox">sing-box</span><p>sing-box config validation passed</p></div>
+              <div class="log-line"><time>13:24:10</time><span class="source cert">certbot</span><p>Certificate renewal dry-run finished successfully</p></div>
+              <div class="log-line"><time>13:24:11</time><span class="source system">system</span><p>nginx.service reloaded successfully</p></div>
+              <div class="log-line"><time>13:24:11</time><span class="source system">system</span><p>xray-proxy-stack.service active (running)</p></div>
+              <div class="log-line"><time>13:24:11</time><span class="source system">system</span><p>sing-box-anytls.service active (running)</p></div>
+              <div class="log-line"><time>13:24:12</time><span class="source ok">doctor</span><p>All checks passed. 0 failures, 0 warnings.</p></div>
+            </div>
+          </article>
+        </section>
+
+        <section class="view" data-view="settings">
+          <div class="page-head"><div><p class="eyebrow">SYSTEM SETTINGS</p><h1>系统设置</h1><p class="page-subtitle">调整网络参数、证书策略和面板偏好。</p></div><div class="page-actions"><button class="button secondary" id="logoutButton"><svg class="icon"><use href="#i-lock"/></svg>退出登录</button></div></div>
+          <div class="settings-grid">
+            <article class="card settings-card"><div class="settings-head"><span class="service-icon cert"><svg class="icon"><use href="#i-activity"/></svg></span><div><h2>BBR 自适应调优</h2><p>自动检测带宽、RTT 与机器资源，计算合适队列和 TCP 缓冲。</p></div><button class="button secondary small" id="enableBbrButton">立即调优</button></div><div class="settings-row"><span>当前算法</span><strong id="settingsBbrStatus">bbr</strong></div><div class="settings-row"><span>默认队列</span><strong>fq</strong></div></article>
+            <article class="card settings-card"><div class="settings-head"><span class="service-icon cert"><svg class="icon"><use href="#i-cert"/></svg></span><div><h2>证书策略</h2><p>到期前自动续期并重启相关服务。</p></div></div><div class="settings-row"><span>续期检查</span><strong>每天 02:00</strong></div><div class="settings-row"><span>最小有效天数</span><strong>7 天</strong></div></article>
+            <article class="card settings-card"><div class="settings-head"><span class="service-icon nginx"><svg class="icon"><use href="#i-lock"/></svg></span><div><h2>面板安全</h2><p>限制管理面板访问并保护危险操作。</p></div></div><div class="settings-row"><span>访问模式</span><strong id="panelAccessMode">-</strong></div><div class="settings-row"><span>危险操作确认</span><strong class="success-text">已启用</strong></div></article>
+            <article class="card settings-card danger-card"><div class="settings-head"><span class="service-icon danger"><svg class="icon"><use href="#i-warning"/></svg></span><div><h2>危险操作</h2><p>卸载全部代理协议，不影响 Web 管理面板。</p></div></div><div class="settings-row"><span>代理节点</span><strong>全部移除</strong></div><button class="button danger full" id="uninstallAllButton">卸载全部节点</button></article>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+  <div class="modal-backdrop" id="deployModal" aria-hidden="true">
+    <div class="task-modal" role="dialog" aria-modal="true" aria-labelledby="taskTitle">
+      <div class="task-modal-head"><div class="task-status-icon" id="taskStatusIcon"><svg class="icon"><use href="#i-rocket"/></svg></div><div><p class="eyebrow">DEPLOYMENT TASK</p><h2 id="taskTitle">正在部署 3 个节点</h2><p id="taskSubtitle">请勿关闭页面，任务完成后会自动刷新状态。</p></div><button class="icon-button" id="closeDeployModal" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></div>
+      <div class="task-progress"><span id="taskProgressBar"></span></div>
+      <div class="task-steps" id="taskSteps">
+        <div class="task-step active" data-step="0"><span></span><div><strong>环境检查</strong><small>正在验证系统与网络配置</small></div><em>进行中</em></div>
+        <div class="task-step" data-step="1"><span></span><div><strong>安装依赖</strong><small>等待环境检查完成</small></div><em>等待</em></div>
+        <div class="task-step" data-step="2"><span></span><div><strong>申请证书</strong><small>等待依赖安装完成</small></div><em>等待</em></div>
+        <div class="task-step" data-step="3"><span></span><div><strong>生成节点配置</strong><small>等待证书签发</small></div><em>等待</em></div>
+        <div class="task-step" data-step="4"><span></span><div><strong>启动与验证</strong><small>等待配置生成</small></div><em>等待</em></div>
+      </div>
+      <div class="task-log" id="taskLog"></div>
+      <div class="task-modal-foot"><button class="button secondary" id="taskCloseButton">后台运行</button><button class="button primary" id="taskDoneButton" disabled>完成</button></div>
+    </div>
+  </div>
+
+  <div class="login-screen" id="loginScreen" aria-hidden="true">
+    <div class="login-visual">
+      <a class="brand login-brand" href="#" aria-label="kp Control">
+        <span class="brand-mark">kp</span>
+        <span class="brand-copy"><strong>kp Control</strong><small>Proxy stack</small></span>
+      </a>
+      <div class="login-message">
+        <p class="eyebrow">SERVER CONTROL PLANE</p>
+        <h1>一处管理<br>全部代理节点</h1>
+        <p>安装、修复、证书、BBR 与客户端配置，集中在一个安全的服务器面板中。</p>
+      </div>
+      <div class="login-status"><span></span>kp-web 正在运行</div>
+    </div>
+    <div class="login-panel">
+      <form class="login-card" id="loginForm">
+        <p class="eyebrow">ADMIN SIGN IN</p>
+        <h2>登录管理面板</h2>
+        <p class="login-subtitle">使用安装面板时设置或生成的管理员账号。</p>
+        <label class="login-field"><span>管理员账号</span><div class="input-wrap"><svg class="icon"><use href="#i-server"/></svg><input id="loginUsername" type="text" autocomplete="username" placeholder="kp-xxxxxxxx" required></div></label>
+        <label class="login-field"><span>管理员密码</span><div class="input-wrap"><svg class="icon"><use href="#i-lock"/></svg><input id="loginPassword" type="password" autocomplete="current-password" placeholder="输入管理员密码" required></div></label>
+        <p class="login-error" id="loginError" role="alert"></p>
+        <button class="button primary full login-submit" type="submit" id="loginSubmit">登录面板</button>
+        <p class="login-note"><svg class="icon"><use href="#i-shield"/></svg>登录失败会触发限速保护</p>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status"><span class="toast-icon"><svg class="icon"><use href="#i-check"/></svg></span><span id="toastText">操作成功</span></div>
+  <script src="./app.js"></script>
+</body>
+</html>

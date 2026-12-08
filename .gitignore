@@ -1,0 +1,8 @@
+.DS_Store
+*.log
+*.tmp
+state.json
+clients/
+backups/
+__pycache__/
+*.pyc

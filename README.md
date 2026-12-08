@@ -1,0 +1,223 @@
+# kp
+
+当前版本：`0.3.0`
+
+Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI 在同一台服务器上复用公网 443：
+
+- XHTTP：Nginx TLS + XHTTP packet-up
+- REALITY：Xray VLESS TCP + REALITY + Vision
+- XHTTP + REALITY：Xray VLESS XHTTP + REALITY，支持本地 Nginx 静态站回落和可选 ML-KEM VLESS Encryption
+- AnyTLS：sing-box
+- Let's Encrypt HTTP-01 证书与自动续期
+- Clash / Surge / URI / JSON 客户端配置导出
+- 安装前检查、配置校验、失败回滚和健康检查
+
+## 支持环境
+
+- Debian 11+ / Ubuntu 20.04+
+- systemd 245+
+- Nginx 1.18+，包含 `ngx_stream_module`
+- x86_64/amd64 或 aarch64/arm64
+- Bash、util-linux、curl、jq、OpenSSL、Certbot
+- 公网 80/TCP、443/TCP
+- 全新服务器或未占用 80/443 的服务器
+- 各节点域名已解析到服务器，并允许 Let's Encrypt HTTP-01 验证
+
+## 一键安装
+
+```bash
+curl -fsSL https://github.com/somekitchen/kp/raw/refs/heads/main/install.sh | sudo bash
+```
+
+默认安装器跟随 `main` 分支，便于快速安装最新版本。生产环境建议固定发布归档并校验摘要：
+
+```bash
+curl -fsSL -o /tmp/install-kp.sh \
+  https://github.com/somekitchen/kp/raw/refs/tags/v0.3.0/install.sh
+sudo KP_ARCHIVE_URL=https://github.com/somekitchen/kp/releases/download/v0.3.0/kp-v0.3.0.tar.gz \
+  KP_ARCHIVE_SHA256=<发布归档的 SHA-256> \
+  bash /tmp/install-kp.sh
+```
+
+安装后使用 `kp`：
+
+```bash
+sudo kp install all
+sudo kp uninstall all
+```
+
+`kp install` 和 `kp uninstall` 都必须指定目标：`all`、`xhttp`、`reality`、`xhttp-reality` 或 `anytls`。安装全部节点使用 `sudo kp install all`，卸载全部节点使用 `sudo kp uninstall all`。
+
+也可以从源码目录安装：
+
+```bash
+git clone https://github.com/somekitchen/kp.git
+cd kp
+sudo bash install.sh
+```
+
+非交互部署全部协议：
+
+```bash
+sudo kp install all \
+  --xhttp-domain xhttp.example.com \
+  --reality-domain reality.example.com \
+  --xhttp-reality-domain xhttp-reality.example.com \
+  --anytls-domain anytls.example.com \
+  --email you@example.com
+```
+
+## 常用命令
+
+```bash
+sudo kp
+sudo kp status
+sudo kp nodes
+sudo kp nodes --show-secrets
+sudo kp doctor
+kp bbr
+kp bbr status
+sudo kp bbr plan
+sudo kp bbr apply
+sudo kp bbr rollback
+sudo kp export --format clash
+sudo kp export --format surge --output ./surge-nodes.conf
+sudo kp export --format uri
+sudo kp export --format json --output ./nodes.json
+sudo kp export --format list --output ./nodes.list
+kp version
+```
+
+`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单，可直接选择安装、查看状态、BBR、导出和卸载操作。
+
+快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export、`m`=menu。
+
+`status` 和 `nodes` 默认隐藏 UUID、密码、VLESS Encryption 参数和完整节点 URI。需要在终端显示这些凭据时，显式添加 `--show-secrets` 或设置 `SHOW_SECRETS=1`。
+
+`export --format list` 和 `export --format uri` 直接输出节点 URI，每行一个 `vless://` 或 `anytls://` 地址，不包含表头或额外字段。该文件包含敏感凭据，导出权限固定为 `0600`。
+
+`kp bbr` 默认查看当前网络调优状态。`sudo kp bbr plan` 只检测 CPU、内存、默认出口网卡、BBR/fq 支持、Cloudflare 短时上下行带宽和目标 RTT，并预览推荐参数，不修改系统。`sudo kp bbr apply` 会根据带宽、RTT、机器资源和内存上限计算 TCP 缓冲，应用并持久化 BBR/fq、队列深度和连接参数；应用前后默认各执行 5 轮短时测速并取中位数，在备份目录生成 `benchmark.md` 性能对比报告；默认 10 轮测试约消耗 700 MB 流量。`sudo kp bbr rollback` 可恢复最近一次调优。`enable` 保留为 `apply` 的兼容别名。需要关闭自动性能对比时设置 `AUTO_BENCHMARK=0`，也可以通过 `BENCHMARK_ROUNDS`、`BENCHMARK_DOWN_BYTES` 和 `BENCHMARK_UP_BYTES` 调整轮次与流量。
+
+## 安装模式
+
+```bash
+sudo kp install xhttp --xhttp-domain xhttp.example.com
+sudo kp install reality --reality-domain reality.example.com
+sudo kp install xhttp-reality --xhttp-reality-domain xhttp-reality.example.com
+sudo kp install anytls --anytls-domain anytls.example.com
+sudo kp install all
+```
+
+默认只处理本次 `--mode` 对应协议。已有 XHTTP / XHTTP + REALITY 的 VLESS Encryption 密钥默认复用，只有分别显式传入 `--rotate-xhttp-key` 或 `--rotate-xhttp-reality-key` 才会轮换。
+
+需要同时重检并修复其它已安装协议时：
+
+```bash
+sudo kp install xhttp --repair-existing
+```
+
+## XHTTP + REALITY
+
+XHTTP + REALITY 是独立节点类型，使用自有域名和本地 Nginx 静态站回落：
+
+- Xray 入站：VLESS XHTTP + REALITY，packet-up
+- 默认内部端口：`127.0.0.1:8448`
+- REALITY 回落目标：`127.0.0.1:8446`
+- 回落站点：`/var/www/<域名>`
+- 客户端文件：`/root/proxy-stack-clients/xhttp-reality-<域名>.{yaml,uri}`
+
+```bash
+sudo kp install xhttp-reality \
+  --xhttp-reality-domain xhttp-reality.example.com \
+  --email you@example.com
+```
+
+开启 VLESS Encryption（ML-KEM-768）：
+
+```bash
+sudo kp install xhttp-reality \
+  --xhttp-reality-domain xhttp-reality.example.com \
+  --xhttp-reality-vless-encryption 1 \
+  --xhttp-reality-vless-auth mlkem \
+  --email you@example.com
+```
+
+该模式使用 REALITY 代替普通 XHTTP 的公共 TLS 终止，因此适合直连服务器，不应放在 CDN 后面。该模式不使用 XTLS Vision；Vision 仅用于现有 REALITY 节点。
+
+VLESS Encryption 默认关闭。`mlkem` 使用 ML-KEM-768，属于后量子认证；`x25519` 握手更轻但不抗量子。开启后客户端必须同时支持 `REALITY + XHTTP + VLESS Encryption`，移动端和第三方客户端兼容性会比普通 REALITY 更窄。
+
+## 卸载
+
+```bash
+sudo kp uninstall all
+sudo kp uninstall all --yes
+sudo kp uninstall xhttp --yes
+sudo kp uninstall xhttp-reality --yes
+```
+
+部分卸载会先备份当前状态，再删除选中节点并重建剩余节点。如果重建失败，会自动恢复卸载前的 Nginx、Xray、sing-box、状态文件、客户端配置和静态站；证书、静态站与核心二进制的 `--purge-*` 删除只在卸载成功后执行。
+
+## 配置与状态
+
+- 状态文件：`/etc/nginx-proxy-stack/state.json`
+- 客户端配置：`/root/proxy-stack-clients`
+- 部署备份：`/etc/nginx-proxy-stack/backups`
+- 卸载备份：`/root/proxy-stack-uninstall-backups`
+- 快捷命令：`/usr/local/bin/kp`
+- 已安装脚本：`/usr/local/lib/kp`
+- BBR 调优配置：`/etc/sysctl.d/99-zz-bbrv3-optimized.conf`
+- BBR 调优备份：`/root/network-tuning-backups`
+- BBR 开机队列服务：`bbrv3-network-tune.service`
+
+状态文件和客户端配置包含敏感凭据，权限仅允许 root 读取。
+
+安装、卸载、配置导出、快捷命令更新和 BBR 修改共用 `/run/kp-proxy-stack.lock`。已有 kp 操作执行时会等待最多 30 秒，避免并发修改状态和服务。可通过 `KP_LOCK_FILE` 和 `KP_LOCK_TIMEOUT` 调整。
+
+复用已有证书时，kp 会同时验证证书域名、私钥匹配、有效期和 Certbot renewal 配置；`kp doctor` 也会检查自动续期配置是否有效。
+
+## 静态伪装站
+
+默认静态站会按域名和随机种子组合不同主题、布局、配色、文案、页面结构和资源，不再与协议固定绑定。已存在的静态站默认复用；修改模板后需要使用 `FORCE_SITE_REWRITE=1` 才会重新生成。
+
+需要更高伪装效果时，可以为每个域名提供独立真实站点：
+
+```text
+/srv/proxy-sites/
+├── xhttp.example.com/
+│   └── index.html
+├── reality.example.com/
+│   └── index.html
+└── anytls.example.com/
+    └── index.html
+```
+
+```bash
+sudo STATIC_SITE_SOURCE_ROOT=/srv/proxy-sites \
+  FORCE_SITE_REWRITE=1 \
+  kp install all --repair-existing
+```
+
+也可以用 `STATIC_SITE_SEED` 固定默认生成站的选择结果，便于重复部署。未设置时每次重新生成会随机选择主题和布局。
+
+## 安全说明
+
+- 脚本只适用于专用服务器，不应与其它 Web 服务共用 80/443。
+- 公网 443 由 Nginx stream 根据 SNI 转发。
+- 公网 443 到后端的链路启用 PROXY protocol，XHTTP 与 REALITY 会保留真实客户端 IP。
+- sing-box 1.13+ 已移除入站 PROXY protocol 支持；AnyTLS 通过本机 Nginx stream relay 消费 PROXY 头，真实 IP 可从入口审计日志获取。
+- 入口审计日志默认写入 `/var/log/nginx/proxy-stack-stream.log`；设置 `STREAM_CONN_LIMIT` 可启用按真实 IP 的并发连接限制（`0` 表示不限制）。
+- 默认固定 Xray 与 sing-box 版本，避免自动升级导致配置不可复现。
+- 部署失败会从本次备份自动回滚；部分卸载失败也会恢复到卸载前状态。
+- 支持的安装模式只安装和重启本次涉及的协议组件，不会因 AnyTLS 安装或修复而无谓重启 Xray。
+- 核心二进制使用 GitHub Release 摘要校验；固定版本安装时建议同时设置 `KP_ARCHIVE_SHA256`。
+
+## 开发与测试
+
+```bash
+shellcheck -x install.sh scripts/*.sh scripts/lib/*.sh tests/run.sh
+bash tests/run.sh
+```
+
+CI 会在每次 push 和 pull request 时执行 Bash 语法检查、ShellCheck 和自动化测试。发布时使用与 `VERSION` 一致的 `vX.Y.Z` 标签，GitHub Release 工作流会生成源码归档与 SHA-256 文件。
+
+项目采用 MIT License。
