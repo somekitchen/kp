@@ -722,7 +722,7 @@ class Handler(BaseHTTPRequestHandler):
                 export_format = str(payload.get("format", "list"))
                 if export_format not in ("list", "uri", "clash", "surge", "json"):
                     raise ValueError("导出格式不合法")
-                rc, output = run_capture([KP_BIN, "export", "--format", export_format, "--output", "-"])
+                rc, output = run_capture([KP_BIN, "export", "--format", export_format])
                 if rc != 0:
                     self.send_error_json(HTTPStatus.BAD_GATEWAY, output.strip() or "导出失败")
                     return

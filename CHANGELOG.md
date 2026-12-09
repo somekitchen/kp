@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
-- `kp export` 默认只打印到标准输出，不再写入客户端目录；导出过程在临时目录重建客户端配置并在结束后删除，只有显式 `--output FILE` 才落盘。
+- `kp export` 改为纯打印：直接从状态文件渲染到标准输出，不写任何文件（中间临时文件也不再产生），并移除 `--output` 参数；交互菜单导出同样只打印。
 
 ### Added
 

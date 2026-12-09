@@ -718,23 +718,56 @@ test_client_uri_completeness() {
 
 test_list_export() {
   (
-    local base="${TMP_ROOT}/list-export"
-    local clients="${base}/clients"
+    local state="${TMP_ROOT}/list-export-state.json"
     local output
-    mkdir -p "${clients}"
-    printf 'vless://xhttp-uri\n' >"${clients}/xhttp-x.example.com.uri"
-    printf 'vless://xhttp-reality-uri\n' >"${clients}/xhttp-reality-xr.example.com.uri"
-    printf 'vless://reality-uri\n' >"${clients}/reality-r.example.com.uri"
-    printf 'anytls://anytls-uri\n' >"${clients}/anytls-a.example.com.uri"
+    jq -n '{
+      xhttp: {domain: "x.example.com", uuid: "11111111-1111-4111-8111-111111111111", node_name: "X", port: 10880, path: "/x/"},
+      xhttp_reality: {domain: "xr.example.com", uuid: "33333333-3333-4333-8333-333333333333", node_name: "XR", port: 8448, path: "/xr/", public_key: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", short_id: "11223344"},
+      reality: {domain: "r.example.com", uuid: "22222222-2222-4222-8222-222222222222", node_name: "R", port: 8444, public_key: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", short_id: "aabbccdd", flow: "xtls-rprx-vision"},
+      anytls: {domain: "a.example.com", password: "pw", node_name: "A", port: 8445}
+    }' >"${state}"
 
     # shellcheck disable=SC1091
     source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
-    CLIENT_DIR="${clients}"
+    NEW_STATE_FILE="${state}"
     output="$(export_list_content)"
 
-    assert_eq \
-      $'vless://xhttp-uri\nvless://xhttp-reality-uri\nvless://reality-uri\nanytls://anytls-uri' \
-      "${output}"
+    assert_eq "4" "$(printf '%s\n' "${output}" | wc -l | tr -d ' ')"
+    [[ "$(printf '%s\n' "${output}" | sed -n '1p')" == *"@x.example.com:443"* ]] || fail "list export: xhttp not first"
+    [[ "$(printf '%s\n' "${output}" | sed -n '2p')" == *"@xr.example.com:443"* ]] || fail "list export: xhttp-reality not second"
+    [[ "$(printf '%s\n' "${output}" | sed -n '3p')" == *"@r.example.com:443"* ]] || fail "list export: reality not third"
+    [[ "$(printf '%s\n' "${output}" | sed -n '4p')" == anytls://*"@a.example.com:443"* ]] || fail "list export: anytls not fourth"
+  )
+}
+
+test_export_stateless() {
+  (
+    local base="${TMP_ROOT}/export-stateless"
+    local state="${base}/state.json"
+    local clients="${base}/clients-never-used"
+    local output
+    mkdir -p "${base}"
+    jq -n '{
+      xhttp: {domain: "x.example.com", uuid: "11111111-1111-4111-8111-111111111111", node_name: "X", port: 10880, path: "/x/"}
+    }' >"${state}"
+
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    require_root() { :; }
+    STATE_FILE="${state}"
+    CLIENT_DIR="${clients}"
+
+    EXPORT_FORMAT=list
+    output="$(export_client_config)"
+    [[ -n "${output}" ]] || fail "list export produced no output"
+    [[ "${output}" == vless://* ]] || fail "list export output is not a uri"
+    [[ ! -e "${clients}" ]] || fail "export created CLIENT_DIR"
+
+    EXPORT_FORMAT=clash
+    output="$(export_client_config)"
+    grep -Fq 'proxies:' <<<"${output}" || fail "clash export missing proxies header"
+    grep -Fq 'network: xhttp' <<<"${output}" || fail "clash export missing xhttp proxy"
+    [[ ! -e "${clients}" ]] || fail "clash export created CLIENT_DIR"
   )
 }
 
@@ -930,6 +963,7 @@ run_test 'xhttp reality encryption reuse' test_xhttp_reality_encryption_reuse
 run_test 'xhttp reality nginx fallback' test_xhttp_reality_nginx
 run_test 'client uri completeness' test_client_uri_completeness
 run_test 'list export' test_list_export
+run_test 'export is stateless' test_export_stateless
 run_test 'protocol scope' test_protocol_scope
 run_test 'uninstall xhttp reality state' test_uninstall_xhttp_reality_state
 run_test 'uninstall backup restore' test_uninstall_backup_restore

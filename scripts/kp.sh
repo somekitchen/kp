@@ -9,7 +9,6 @@ BBR_SCRIPT="${KP_BBR_SCRIPT:-${KL_BBR_SCRIPT:-${SCRIPT_DIR}/bbr-network-tune.sh}
 LOCK_FILE="${KP_LOCK_FILE:-/run/kp-proxy-stack.lock}"
 LOCK_TIMEOUT="${KP_LOCK_TIMEOUT:-30}"
 STATE_FILE="${KP_STATE_FILE:-${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}}"
-EXPORT_DIR="${KP_EXPORT_DIR:-${KL_EXPORT_DIR:-/root/kp-exports}}"
 VERSION_FILE="${KP_VERSION_FILE:-}"
 
 source "${SCRIPT_DIR}/lib/common.sh"
@@ -34,8 +33,8 @@ kp - 代理栈管理
   sudo kp doctor
   kp bbr [plan|apply|status|rollback]
   kp bbr enable              enable 是 apply 的兼容别名
-  sudo kp export --format FORMAT [--output FILE]
-  默认打印到终端，不写文件；仅 --output FILE 时落盘（权限 0600）
+  sudo kp export --format FORMAT
+  导出固定打印到标准输出，不写任何文件
   kp version
 
 参数：
@@ -57,7 +56,7 @@ kp - 代理栈管理
   sudo kp bbr plan
   sudo kp bbr apply
   sudo kp bbr rollback
-  sudo kp export --format clash --output ./clash.yaml
+  sudo kp export --format clash
 USAGE
 }
 
@@ -217,27 +216,18 @@ MENU
   done
 }
 
-export_menu_file() {
-  local format="$1"
-  local output="$2"
-  install -d -m 0700 "${EXPORT_DIR}"
-  if run_deploy_action export --format "${format}" --output "${output}"; then
-    echo "已导出：${output}"
-  fi
-}
-
 menu_export() {
   local choice
   while true; do
     cat <<MENU
 
-========== 导出客户端配置 ==========
-  1. Clash   -> ${EXPORT_DIR}/clash.yaml
-  2. Surge   -> ${EXPORT_DIR}/surge.conf
-  3. URI     -> ${EXPORT_DIR}/nodes.uri
-  4. JSON    -> ${EXPORT_DIR}/nodes.json
-  5. List    -> ${EXPORT_DIR}/nodes.list（仅 URI，每行一个）
-  6. 全部导出
+========== 导出客户端配置（直接打印到终端，不写文件） ==========
+  1. Clash
+  2. Surge
+  3. URI
+  4. JSON
+  5. List（仅 URI，每行一个）
+  6. 依次打印全部格式
   0. 返回主菜单
 MENU
     read -r -p "请选择 [0-6]: " choice || return 0
@@ -246,17 +236,17 @@ MENU
       continue
     fi
     case "${choice}" in
-      1) export_menu_file clash "${EXPORT_DIR}/clash.yaml" || true; menu_pause ;;
-      2) export_menu_file surge "${EXPORT_DIR}/surge.conf" || true; menu_pause ;;
-      3) export_menu_file uri "${EXPORT_DIR}/nodes.uri" || true; menu_pause ;;
-      4) export_menu_file json "${EXPORT_DIR}/nodes.json" || true; menu_pause ;;
-      5) export_menu_file list "${EXPORT_DIR}/nodes.list" || true; menu_pause ;;
+      1) run_deploy_action export --format clash || true; menu_pause ;;
+      2) run_deploy_action export --format surge || true; menu_pause ;;
+      3) run_deploy_action export --format uri || true; menu_pause ;;
+      4) run_deploy_action export --format json || true; menu_pause ;;
+      5) run_deploy_action export --format list || true; menu_pause ;;
       6)
-        export_menu_file clash "${EXPORT_DIR}/clash.yaml" || true
-        export_menu_file surge "${EXPORT_DIR}/surge.conf" || true
-        export_menu_file uri "${EXPORT_DIR}/nodes.uri" || true
-        export_menu_file json "${EXPORT_DIR}/nodes.json" || true
-        export_menu_file list "${EXPORT_DIR}/nodes.list" || true
+        local format
+        for format in clash surge uri json list; do
+          printf '\n===== %s =====\n' "${format}" >&2
+          run_deploy_action export --format "${format}" || true
+        done
         menu_pause
         ;;
       0) return 0 ;;

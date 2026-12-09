@@ -146,7 +146,6 @@ SHOW_SECRETS="${SHOW_SECRETS:-0}"
 ACTION=""
 MODE="${MODE:-}"
 EXPORT_FORMAT="${EXPORT_FORMAT:-clash}"
-EXPORT_OUTPUT="${EXPORT_OUTPUT:--}"
 INTERACTIVE=0
 BACKUP_DIR=""
 TMP_RUNTIME=""
@@ -220,16 +219,15 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
 健康检查：
   sudo proxy-stack doctor
 
-导出客户端配置（默认打印到终端，不写文件；`--output FILE` 才会落盘，权限 0600）：
+导出客户端配置（直接打印到标准输出，不写任何文件）：
   sudo bash deploy-nginx-proxy-stack.sh export --format clash
-  sudo bash deploy-nginx-proxy-stack.sh export --format surge --output ./surge-nodes.conf
+  sudo bash deploy-nginx-proxy-stack.sh export --format surge
   sudo bash deploy-nginx-proxy-stack.sh export --format uri
-  sudo bash deploy-nginx-proxy-stack.sh export --format json --output ./nodes.json
-  sudo bash deploy-nginx-proxy-stack.sh export --format list --output ./nodes.list
+  sudo bash deploy-nginx-proxy-stack.sh export --format json
+  sudo bash deploy-nginx-proxy-stack.sh export --format list
 
 参数：
   --format clash|surge|uri|json|list
-  --output FILE|-（- 表示输出到终端）
   --mode all|xhttp|reality|xhttp-reality|anytls
   --xhttp-domain DOMAIN
   --reality-domain DOMAIN
@@ -687,9 +685,7 @@ parse_args() {
         shift 2
         ;;
       --output)
-        (($# >= 2)) || die "--output 缺少参数。"
-        EXPORT_OUTPUT="$2"
-        shift 2
+        die "--output 已移除：导出固定打印到标准输出，不写文件。"
         ;;
       --xhttp-vless-encryption)
         (($# >= 2)) || die "--xhttp-vless-encryption 缺少参数。"
@@ -728,8 +724,8 @@ parse_args() {
       clash|surge|uri|json|list) ;;
       *) die "--format 只能是 clash、surge、uri、json 或 list。" ;;
     esac
-  elif [[ "${EXPORT_FORMAT}" != "clash" || "${EXPORT_OUTPUT}" != "-" ]]; then
-    die "--format 和 --output 只能与 export 命令一起使用。"
+  elif [[ "${EXPORT_FORMAT}" != "clash" ]]; then
+    die "--format 只能与 export 命令一起使用。"
   fi
 }
 
@@ -2580,23 +2576,17 @@ SING_BOX_SERVICE
   mv -f "${tmp}" "${SING_BOX_SERVICE_FILE}"
 }
 
-write_anytls_client() {
-  local node domain password node_name file uri_file node_name_yaml password_yaml
-  local password_encoded node_name_encoded uri
+# 客户端配置渲染函数只输出到 stdout，部署写文件与导出打印共用同一份实现。
+render_anytls_yaml() {
+  local node domain password node_name node_name_yaml password_yaml
   node="$(jq -c '.anytls // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
   password="$(jq -r '.password' <<<"${node}")"
   node_name="$(jq -r '.node_name' <<<"${node}")"
-  file="${CLIENT_DIR}/anytls-${domain}.yaml"
-  uri_file="${CLIENT_DIR}/anytls-${domain}.uri"
   node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
   password_yaml="$(jq -Rn --arg v "${password}" '$v')"
-
-  local tmp
-  tmp="$(mktemp "${CLIENT_DIR}/.anytls.XXXXXX")"
-  cat >"${tmp}" <<CLIENT_ANYTLS
-proxies:
+  cat <<CLIENT_ANYTLS
   - name: ${node_name_yaml}
     type: anytls
     server: ${domain}
@@ -2613,14 +2603,37 @@ proxies:
     min-idle-session: 0
     skip-cert-verify: false
 CLIENT_ANYTLS
-  chmod 0600 "${tmp}"
-  mv -f "${tmp}" "${file}"
+}
 
+render_anytls_uri() {
+  local node domain password node_name password_encoded node_name_encoded uri
+  node="$(jq -c '.anytls // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
   password_encoded="$(printf '%s' "${password}" | jq -sRr @uri)"
   node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
   uri="anytls://${password_encoded}@${domain}:443?security=tls&sni=${domain}&fp=chrome#${node_name_encoded}"
+  printf '%s\n' "${uri}"
+}
+
+write_anytls_client() {
+  local node domain file uri_file tmp
+  node="$(jq -c '.anytls // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  file="${CLIENT_DIR}/anytls-${domain}.yaml"
+  uri_file="${CLIENT_DIR}/anytls-${domain}.uri"
+  tmp="$(mktemp "${CLIENT_DIR}/.anytls.XXXXXX")"
+  {
+    printf 'proxies:\n'
+    render_anytls_yaml
+  } >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
   tmp="$(mktemp "${CLIENT_DIR}/.anytls-uri.XXXXXX")"
-  printf '%s\n' "${uri}" >"${tmp}"
+  render_anytls_uri >"${tmp}"
   chmod 0600 "${tmp}"
   mv -f "${tmp}" "${uri_file}"
 }
@@ -2634,28 +2647,21 @@ xhttp_extra_json() {
     '{xmux:{maxConnections:$max_connections,hMaxReusableSecs:$h_max_reusable_secs,hMaxRequestTimes:$h_max_request_times,hKeepAlivePeriod:$h_keep_alive_period}}'
 }
 
-write_xhttp_client() {
-  local node domain uuid path node_name file uri_file node_name_yaml node_name_encoded path_encoded uri
-  local vless_encryption encryption_yaml encryption_encoded xhttp_extra extra_encoded
+render_xhttp_yaml() {
+  local node domain uuid path node_name node_name_yaml vless_encryption encryption_yaml
   node="$(jq -c '.xhttp // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
   uuid="$(jq -r '.uuid' <<<"${node}")"
   path="$(jq -r '.path' <<<"${node}")"
   node_name="$(jq -r '.node_name' <<<"${node}")"
-  file="${CLIENT_DIR}/xhttp-${domain}.yaml"
-  uri_file="${CLIENT_DIR}/xhttp-${domain}.uri"
   node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
   vless_encryption="$(jq -r '.encryption // empty' <<<"${node}")"
   encryption_yaml=""
   if [[ -n "${vless_encryption}" ]]; then
     encryption_yaml="encryption: ${vless_encryption}"
   fi
-
-  local tmp
-  tmp="$(mktemp "${CLIENT_DIR}/.xhttp.XXXXXX")"
-  cat >"${tmp}" <<CLIENT_XHTTP
-proxies:
+  cat <<CLIENT_XHTTP
   - name: ${node_name_yaml}
     type: vless
     server: ${domain}
@@ -2679,24 +2685,50 @@ proxies:
         h-max-request-times: "${XHTTP_H_MAX_REQUEST_TIMES}"
         h-keep-alive-period: ${XHTTP_H_KEEP_ALIVE_PERIOD}
 CLIENT_XHTTP
-  chmod 0600 "${tmp}"
-  mv -f "${tmp}" "${file}"
+}
 
+render_xhttp_uri() {
+  local node domain uuid path node_name node_name_encoded path_encoded uri
+  local vless_encryption encryption_encoded xhttp_extra extra_encoded
+  node="$(jq -c '.xhttp // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  uuid="$(jq -r '.uuid' <<<"${node}")"
+  path="$(jq -r '.path' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  vless_encryption="$(jq -r '.encryption // empty' <<<"${node}")"
   node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
   path_encoded="$(printf '%s' "${path}" | jq -sRr @uri)"
   encryption_encoded="$(printf '%s' "${vless_encryption:-none}" | jq -sRr @uri)"
   xhttp_extra="$(xhttp_extra_json)"
   extra_encoded="$(printf '%s' "${xhttp_extra}" | jq -sRr @uri)"
   uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=tls&sni=${domain}&fp=chrome&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2&extra=${extra_encoded}#${node_name_encoded}"
+  printf '%s\n' "${uri}"
+}
+
+write_xhttp_client() {
+  local node domain file uri_file tmp
+  node="$(jq -c '.xhttp // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  file="${CLIENT_DIR}/xhttp-${domain}.yaml"
+  uri_file="${CLIENT_DIR}/xhttp-${domain}.uri"
+  tmp="$(mktemp "${CLIENT_DIR}/.xhttp.XXXXXX")"
+  {
+    printf 'proxies:\n'
+    render_xhttp_yaml
+  } >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
   tmp="$(mktemp "${CLIENT_DIR}/.xhttp-uri.XXXXXX")"
-  printf '%s\n' "${uri}" >"${tmp}"
+  render_xhttp_uri >"${tmp}"
   chmod 0600 "${tmp}"
   mv -f "${tmp}" "${uri_file}"
 }
 
-write_xhttp_reality_client() {
-  local node domain uuid path node_name public_key short_id file uri_file node_name_yaml node_name_encoded path_encoded uri
-  local vless_encryption encryption_yaml encryption_encoded xhttp_extra extra_encoded
+render_xhttp_reality_yaml() {
+  local node domain uuid path node_name public_key short_id node_name_yaml
+  local vless_encryption encryption_yaml
   node="$(jq -c '.xhttp_reality // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
@@ -2705,19 +2737,13 @@ write_xhttp_reality_client() {
   node_name="$(jq -r '.node_name' <<<"${node}")"
   public_key="$(jq -r '.public_key' <<<"${node}")"
   short_id="$(jq -r '.short_id' <<<"${node}")"
-  file="${CLIENT_DIR}/xhttp-reality-${domain}.yaml"
-  uri_file="${CLIENT_DIR}/xhttp-reality-${domain}.uri"
   node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
   vless_encryption="$(jq -r '.encryption // empty' <<<"${node}")"
   encryption_yaml=""
   if [[ -n "${vless_encryption}" ]]; then
     encryption_yaml="encryption: ${vless_encryption}"
   fi
-
-  local tmp
-  tmp="$(mktemp "${CLIENT_DIR}/.xhttp-reality.XXXXXX")"
-  cat >"${tmp}" <<CLIENT_XHTTP_REALITY
-proxies:
+  cat <<CLIENT_XHTTP_REALITY
   - name: ${node_name_yaml}
     type: vless
     server: ${domain}
@@ -2745,23 +2771,51 @@ proxies:
         h-max-request-times: "${XHTTP_H_MAX_REQUEST_TIMES}"
         h-keep-alive-period: ${XHTTP_H_KEEP_ALIVE_PERIOD}
 CLIENT_XHTTP_REALITY
-  chmod 0600 "${tmp}"
-  mv -f "${tmp}" "${file}"
+}
 
+render_xhttp_reality_uri() {
+  local node domain uuid path node_name public_key short_id node_name_encoded path_encoded uri
+  local vless_encryption encryption_encoded xhttp_extra extra_encoded
+  node="$(jq -c '.xhttp_reality // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  uuid="$(jq -r '.uuid' <<<"${node}")"
+  path="$(jq -r '.path' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  public_key="$(jq -r '.public_key' <<<"${node}")"
+  short_id="$(jq -r '.short_id' <<<"${node}")"
+  vless_encryption="$(jq -r '.encryption // empty' <<<"${node}")"
   node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
   path_encoded="$(printf '%s' "${path}" | jq -sRr @uri)"
   encryption_encoded="$(printf '%s' "${vless_encryption:-none}" | jq -sRr @uri)"
   xhttp_extra="$(xhttp_extra_json)"
   extra_encoded="$(printf '%s' "${xhttp_extra}" | jq -sRr @uri)"
   uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&spx=%2F&support-x25519mlkem768=${REALITY_SUPPORT_MLKEM}&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2&extra=${extra_encoded}#${node_name_encoded}"
+  printf '%s\n' "${uri}"
+}
+
+write_xhttp_reality_client() {
+  local node domain file uri_file tmp
+  node="$(jq -c '.xhttp_reality // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  file="${CLIENT_DIR}/xhttp-reality-${domain}.yaml"
+  uri_file="${CLIENT_DIR}/xhttp-reality-${domain}.uri"
+  tmp="$(mktemp "${CLIENT_DIR}/.xhttp-reality.XXXXXX")"
+  {
+    printf 'proxies:\n'
+    render_xhttp_reality_yaml
+  } >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
   tmp="$(mktemp "${CLIENT_DIR}/.xhttp-reality-uri.XXXXXX")"
-  printf '%s\n' "${uri}" >"${tmp}"
+  render_xhttp_reality_uri >"${tmp}"
   chmod 0600 "${tmp}"
   mv -f "${tmp}" "${uri_file}"
 }
 
-write_reality_client() {
-  local node domain uuid node_name public_key short_id flow file uri_file node_name_yaml node_name_encoded uri
+render_reality_yaml() {
+  local node domain uuid node_name public_key short_id flow node_name_yaml
   node="$(jq -c '.reality // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
@@ -2770,14 +2824,8 @@ write_reality_client() {
   public_key="$(jq -r '.public_key' <<<"${node}")"
   short_id="$(jq -r '.short_id' <<<"${node}")"
   flow="$(jq -r '.flow' <<<"${node}")"
-  file="${CLIENT_DIR}/reality-${domain}.yaml"
-  uri_file="${CLIENT_DIR}/reality-${domain}.uri"
   node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
-
-  local tmp
-  tmp="$(mktemp "${CLIENT_DIR}/.reality.XXXXXX")"
-  cat >"${tmp}" <<CLIENT_REALITY
-proxies:
+  cat <<CLIENT_REALITY
   - name: ${node_name_yaml}
     type: vless
     server: ${domain}
@@ -2794,13 +2842,39 @@ proxies:
       short-id: ${short_id}
       support-x25519mlkem768: ${REALITY_SUPPORT_MLKEM}
 CLIENT_REALITY
-  chmod 0600 "${tmp}"
-  mv -f "${tmp}" "${file}"
+}
 
+render_reality_uri() {
+  local node domain uuid node_name public_key short_id flow node_name_encoded uri
+  node="$(jq -c '.reality // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  uuid="$(jq -r '.uuid' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  public_key="$(jq -r '.public_key' <<<"${node}")"
+  short_id="$(jq -r '.short_id' <<<"${node}")"
+  flow="$(jq -r '.flow' <<<"${node}")"
   node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
   uri="vless://${uuid}@${domain}:443?encryption=none&flow=${flow}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&spx=%2F&support-x25519mlkem768=${REALITY_SUPPORT_MLKEM}&type=tcp#${node_name_encoded}"
+  printf '%s\n' "${uri}"
+}
+
+write_reality_client() {
+  local node domain file uri_file tmp
+  node="$(jq -c '.reality // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  file="${CLIENT_DIR}/reality-${domain}.yaml"
+  uri_file="${CLIENT_DIR}/reality-${domain}.uri"
+  tmp="$(mktemp "${CLIENT_DIR}/.reality.XXXXXX")"
+  {
+    printf 'proxies:\n'
+    render_reality_yaml
+  } >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
   tmp="$(mktemp "${CLIENT_DIR}/.reality-uri.XXXXXX")"
-  printf '%s\n' "${uri}" >"${tmp}"
+  render_reality_uri >"${tmp}"
   chmod 0600 "${tmp}"
   mv -f "${tmp}" "${uri_file}"
 }
@@ -3414,36 +3488,19 @@ install_shortcut() {
   info "使用示例：sudo ${CLI_NAME} status"
 }
 
-refresh_client_files_from_state() {
-  local previous_new_state="${NEW_STATE_FILE}"
-  install -d -m 0700 "${CLIENT_DIR}"
-  NEW_STATE_FILE="${STATE_FILE}"
-  write_xhttp_client
-  write_reality_client
-  write_xhttp_reality_client
-  write_anytls_client
-  NEW_STATE_FILE="${previous_new_state}"
-}
-
 export_clash_content() {
-  local -a files=()
-  local file
-  for file in "${CLIENT_DIR}"/xhttp-*.yaml; do
-    [[ -f "${file}" ]] || continue
-    [[ "${file##*/}" == xhttp-reality-* ]] && continue
-    files+=("${file}")
-  done
-  for file in "${CLIENT_DIR}"/xhttp-reality-*.yaml "${CLIENT_DIR}"/reality-*.yaml "${CLIENT_DIR}"/anytls-*.yaml; do
-    [[ -f "${file}" ]] && files+=("${file}")
-  done
-  if ((${#files[@]} == 0)); then
+  local body
+  body="$(
+    render_xhttp_yaml
+    render_xhttp_reality_yaml
+    render_reality_yaml
+    render_anytls_yaml
+  )"
+  if [[ -z "${body}" ]]; then
     printf 'proxies: []\n'
-    return
+    return 0
   fi
-  printf 'proxies:\n'
-  for file in "${files[@]}"; do
-    sed '1{/^proxies:$/d;}' "${file}"
-  done
+  printf 'proxies:\n%s\n' "${body}"
 }
 
 export_surge_content() {
@@ -3497,16 +3554,10 @@ export_surge_content() {
 }
 
 export_uri_content() {
-  local file
-  for file in "${CLIENT_DIR}"/xhttp-*.uri; do
-    [[ -f "${file}" ]] || continue
-    [[ "${file##*/}" == xhttp-reality-* ]] && continue
-    cat "${file}"
-  done
-  for file in "${CLIENT_DIR}"/xhttp-reality-*.uri "${CLIENT_DIR}"/reality-*.uri "${CLIENT_DIR}"/anytls-*.uri; do
-    [[ -f "${file}" ]] || continue
-    cat "${file}"
-  done
+  render_xhttp_uri
+  render_xhttp_reality_uri
+  render_reality_uri
+  render_anytls_uri
 }
 
 export_json_content() {
@@ -3565,48 +3616,22 @@ export_client_config() {
   [[ -f "${STATE_FILE}" ]] || die "尚未部署节点，找不到状态文件：${STATE_FILE}"
   command -v jq >/dev/null 2>&1 || die "未安装 jq。"
 
-  # 导出只在临时目录重建客户端文件，命令结束即删除，不写入 CLIENT_DIR。
-  local previous_client_dir="${CLIENT_DIR}"
-  EXPORT_CLIENT_TMPDIR="$(mktemp -d)"
-  CLIENT_DIR="${EXPORT_CLIENT_TMPDIR}"
-  trap cleanup_export_tmpdir EXIT
-  refresh_client_files_from_state
-
-  local tmp
-  tmp="$(mktemp)"
+  # 导出直接从状态文件在内存中渲染并打印，不写任何文件。
+  local previous_new_state="${NEW_STATE_FILE}"
+  NEW_STATE_FILE="${STATE_FILE}"
   case "${EXPORT_FORMAT}" in
-    clash) export_clash_content >"${tmp}" ;;
-    surge) export_surge_content >"${tmp}" ;;
-    uri) export_uri_content >"${tmp}" ;;
-    json) export_json_content >"${tmp}" ;;
-    list) export_list_content >"${tmp}" ;;
-    *) rm -f "${tmp}"; die "未知导出格式：${EXPORT_FORMAT}" ;;
+    clash) export_clash_content ;;
+    surge) export_surge_content ;;
+    uri) export_uri_content ;;
+    json) export_json_content ;;
+    list) export_list_content ;;
+    *) die "未知导出格式：${EXPORT_FORMAT}" ;;
   esac
-  chmod 0600 "${tmp}"
-
-  if [[ "${EXPORT_OUTPUT}" == "-" ]]; then
-    cat "${tmp}"
-    rm -f "${tmp}"
-  else
-    local output_dir
-    output_dir="$(dirname "${EXPORT_OUTPUT}")"
-    [[ -d "${output_dir}" ]] || install -d -m 0700 "${output_dir}"
-    mv -f "${tmp}" "${EXPORT_OUTPUT}"
-    chmod 0600 "${EXPORT_OUTPUT}"
-    info "客户端配置已导出到 ${EXPORT_OUTPUT}" >&2
-  fi
-  CLIENT_DIR="${previous_client_dir}"
-}
-
-cleanup_export_tmpdir() {
-  if [[ -n "${EXPORT_CLIENT_TMPDIR}" && -d "${EXPORT_CLIENT_TMPDIR}" ]]; then
-    rm -rf -- "${EXPORT_CLIENT_TMPDIR}"
-  fi
+  NEW_STATE_FILE="${previous_new_state}"
 }
 
 DOCTOR_FAILED=0
 DOCTOR_WARNED=0
-EXPORT_CLIENT_TMPDIR=""
 
 doctor_ok() {
   printf '[OK] %s\n' "$*"

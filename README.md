@@ -81,10 +81,10 @@ sudo kp bbr plan
 sudo kp bbr apply
 sudo kp bbr rollback
 sudo kp export --format clash
-sudo kp export --format surge --output ./surge-nodes.conf
+sudo kp export --format surge
 sudo kp export --format uri
-sudo kp export --format json --output ./nodes.json
-sudo kp export --format list --output ./nodes.list
+sudo kp export --format json
+sudo kp export --format list
 kp version
 ```
 
@@ -94,7 +94,7 @@ kp version
 
 `status` 和 `nodes` 默认隐藏 UUID、密码、VLESS Encryption 参数和完整节点 URI。需要在终端显示这些凭据时，显式添加 `--show-secrets` 或设置 `SHOW_SECRETS=1`。
 
-`export --format list` 和 `export --format uri` 直接输出节点 URI，每行一个 `vless://` 或 `anytls://` 地址，不包含表头或额外字段。`kp export` 默认把结果打印到标准输出，不写任何文件；导出过程在临时目录重建客户端配置，结束后自动删除，不会改动 `/root/proxy-stack-clients`。只有显式传入 `--output FILE` 时才会落盘，权限固定为 `0600`。
+`export --format list` 和 `export --format uri` 直接输出节点 URI，每行一个 `vless://` 或 `anytls://` 地址，不包含表头或额外字段。`kp export` 始终把结果打印到标准输出，不写任何文件，也不会改动 `/root/proxy-stack-clients`；需要保存时自行重定向（如 `sudo kp export --format list > nodes.list`）。
 
 `kp bbr` 默认查看当前网络调优状态。`sudo kp bbr plan` 只检测 CPU、内存、默认出口网卡、BBR/fq 支持、Cloudflare 短时上下行带宽和目标 RTT，并预览推荐参数，不修改系统。`sudo kp bbr apply` 会根据带宽、RTT、机器资源和内存上限计算 TCP 缓冲，应用并持久化 BBR/fq、队列深度和连接参数；应用前后默认各执行 5 轮短时测速并取中位数，在备份目录生成 `benchmark.md` 性能对比报告；默认 10 轮测试约消耗 700 MB 流量。`sudo kp bbr rollback` 可恢复最近一次调优。`enable` 保留为 `apply` 的兼容别名。需要关闭自动性能对比时设置 `AUTO_BENCHMARK=0`，也可以通过 `BENCHMARK_ROUNDS`、`BENCHMARK_DOWN_BYTES` 和 `BENCHMARK_UP_BYTES` 调整轮次与流量。
 
