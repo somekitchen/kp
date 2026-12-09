@@ -35,6 +35,7 @@ kp - 代理栈管理
   kp bbr [plan|apply|status|rollback]
   kp bbr enable              enable 是 apply 的兼容别名
   sudo kp export --format FORMAT [--output FILE]
+  默认打印到终端，不写文件；仅 --output FILE 时落盘（权限 0600）
   kp version
 
 参数：

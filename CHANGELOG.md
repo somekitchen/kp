@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- `kp export` 默认只打印到标准输出，不再写入客户端目录；导出过程在临时目录重建客户端配置并在结束后删除，只有显式 `--output FILE` 才落盘。
+
+### Added
+
+- REALITY 与 XHTTP + REALITY 分享链接补上 `support-x25519mlkem768=true`，与客户端 YAML 的 `reality-opts` 保持一致。
+- XHTTP 与 XHTTP + REALITY 分享链接补上 `extra`（xmux 复用参数），与客户端 YAML 的 `reuse-settings` 共用同一组值。
+
+### Fixed
+
+- REALITY 与 XHTTP + REALITY 分享链接补上 `spx=%2F`，与入站的 `spiderX: "/"` 对齐。
+- XHTTP 分享链接补上 `fp=chrome`，与生成的客户端 YAML 中的 `client-fingerprint` 保持一致。
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

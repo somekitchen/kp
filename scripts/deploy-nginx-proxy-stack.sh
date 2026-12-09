@@ -93,6 +93,13 @@ XHTTP_REALITY_PORT="${XHTTP_REALITY_PORT:-8448}"
 ANYTLS_PORT_EXPLICIT=0
 [[ -n "${ANYTLS_PORT:-}" ]] && ANYTLS_PORT_EXPLICIT=1
 ANYTLS_PORT="${ANYTLS_PORT:-8445}"
+# XHTTP 客户端复用参数：客户端 YAML 的 reuse-settings 与分享链接的 extra 共用同一组值。
+XHTTP_MAX_CONNECTIONS=1
+XHTTP_H_MAX_REUSABLE_SECS=300
+XHTTP_H_MAX_REQUEST_TIMES=1000
+XHTTP_H_KEEP_ALIVE_PERIOD=30
+# REALITY 客户端是否启用 X25519MLKEM768 握手（mihomo 的 reality-opts 与分享链接共用）。
+REALITY_SUPPORT_MLKEM=true
 CERT_EMAIL="${CERT_EMAIL:-}"
 CERT_MIN_VALID_DAYS="${CERT_MIN_VALID_DAYS:-7}"
 FORCE_CERT_REISSUE="${FORCE_CERT_REISSUE:-0}"
@@ -213,7 +220,7 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
 健康检查：
   sudo proxy-stack doctor
 
-导出客户端配置：
+导出客户端配置（默认打印到终端，不写文件；`--output FILE` 才会落盘，权限 0600）：
   sudo bash deploy-nginx-proxy-stack.sh export --format clash
   sudo bash deploy-nginx-proxy-stack.sh export --format surge --output ./surge-nodes.conf
   sudo bash deploy-nginx-proxy-stack.sh export --format uri
@@ -2618,9 +2625,18 @@ CLIENT_ANYTLS
   mv -f "${tmp}" "${uri_file}"
 }
 
+xhttp_extra_json() {
+  jq -cn \
+    --argjson max_connections "${XHTTP_MAX_CONNECTIONS}" \
+    --arg h_max_reusable_secs "${XHTTP_H_MAX_REUSABLE_SECS}" \
+    --arg h_max_request_times "${XHTTP_H_MAX_REQUEST_TIMES}" \
+    --argjson h_keep_alive_period "${XHTTP_H_KEEP_ALIVE_PERIOD}" \
+    '{xmux:{maxConnections:$max_connections,hMaxReusableSecs:$h_max_reusable_secs,hMaxRequestTimes:$h_max_request_times,hKeepAlivePeriod:$h_keep_alive_period}}'
+}
+
 write_xhttp_client() {
   local node domain uuid path node_name file uri_file node_name_yaml node_name_encoded path_encoded uri
-  local vless_encryption encryption_yaml encryption_encoded
+  local vless_encryption encryption_yaml encryption_encoded xhttp_extra extra_encoded
   node="$(jq -c '.xhttp // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
@@ -2658,10 +2674,10 @@ proxies:
       path: ${path}
       mode: packet-up
       reuse-settings:
-        max-connections: "1"
-        h-max-reusable-secs: "300"
-        h-max-request-times: "1000"
-        h-keep-alive-period: 30
+        max-connections: "${XHTTP_MAX_CONNECTIONS}"
+        h-max-reusable-secs: "${XHTTP_H_MAX_REUSABLE_SECS}"
+        h-max-request-times: "${XHTTP_H_MAX_REQUEST_TIMES}"
+        h-keep-alive-period: ${XHTTP_H_KEEP_ALIVE_PERIOD}
 CLIENT_XHTTP
   chmod 0600 "${tmp}"
   mv -f "${tmp}" "${file}"
@@ -2669,7 +2685,9 @@ CLIENT_XHTTP
   node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
   path_encoded="$(printf '%s' "${path}" | jq -sRr @uri)"
   encryption_encoded="$(printf '%s' "${vless_encryption:-none}" | jq -sRr @uri)"
-  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=tls&sni=${domain}&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2#${node_name_encoded}"
+  xhttp_extra="$(xhttp_extra_json)"
+  extra_encoded="$(printf '%s' "${xhttp_extra}" | jq -sRr @uri)"
+  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=tls&sni=${domain}&fp=chrome&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2&extra=${extra_encoded}#${node_name_encoded}"
   tmp="$(mktemp "${CLIENT_DIR}/.xhttp-uri.XXXXXX")"
   printf '%s\n' "${uri}" >"${tmp}"
   chmod 0600 "${tmp}"
@@ -2678,7 +2696,7 @@ CLIENT_XHTTP
 
 write_xhttp_reality_client() {
   local node domain uuid path node_name public_key short_id file uri_file node_name_yaml node_name_encoded path_encoded uri
-  local vless_encryption encryption_yaml encryption_encoded
+  local vless_encryption encryption_yaml encryption_encoded xhttp_extra extra_encoded
   node="$(jq -c '.xhttp_reality // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
@@ -2716,16 +2734,16 @@ proxies:
     reality-opts:
       public-key: ${public_key}
       short-id: ${short_id}
-      support-x25519mlkem768: true
+      support-x25519mlkem768: ${REALITY_SUPPORT_MLKEM}
     xhttp-opts:
       host: ${domain}
       path: ${path}
       mode: packet-up
       reuse-settings:
-        max-connections: "1"
-        h-max-reusable-secs: "300"
-        h-max-request-times: "1000"
-        h-keep-alive-period: 30
+        max-connections: "${XHTTP_MAX_CONNECTIONS}"
+        h-max-reusable-secs: "${XHTTP_H_MAX_REUSABLE_SECS}"
+        h-max-request-times: "${XHTTP_H_MAX_REQUEST_TIMES}"
+        h-keep-alive-period: ${XHTTP_H_KEEP_ALIVE_PERIOD}
 CLIENT_XHTTP_REALITY
   chmod 0600 "${tmp}"
   mv -f "${tmp}" "${file}"
@@ -2733,7 +2751,9 @@ CLIENT_XHTTP_REALITY
   node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
   path_encoded="$(printf '%s' "${path}" | jq -sRr @uri)"
   encryption_encoded="$(printf '%s' "${vless_encryption:-none}" | jq -sRr @uri)"
-  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2#${node_name_encoded}"
+  xhttp_extra="$(xhttp_extra_json)"
+  extra_encoded="$(printf '%s' "${xhttp_extra}" | jq -sRr @uri)"
+  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&spx=%2F&support-x25519mlkem768=${REALITY_SUPPORT_MLKEM}&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2&extra=${extra_encoded}#${node_name_encoded}"
   tmp="$(mktemp "${CLIENT_DIR}/.xhttp-reality-uri.XXXXXX")"
   printf '%s\n' "${uri}" >"${tmp}"
   chmod 0600 "${tmp}"
@@ -2772,13 +2792,13 @@ proxies:
     reality-opts:
       public-key: ${public_key}
       short-id: ${short_id}
-      support-x25519mlkem768: true
+      support-x25519mlkem768: ${REALITY_SUPPORT_MLKEM}
 CLIENT_REALITY
   chmod 0600 "${tmp}"
   mv -f "${tmp}" "${file}"
 
   node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
-  uri="vless://${uuid}@${domain}:443?encryption=none&flow=${flow}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&type=tcp#${node_name_encoded}"
+  uri="vless://${uuid}@${domain}:443?encryption=none&flow=${flow}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&spx=%2F&support-x25519mlkem768=${REALITY_SUPPORT_MLKEM}&type=tcp#${node_name_encoded}"
   tmp="$(mktemp "${CLIENT_DIR}/.reality-uri.XXXXXX")"
   printf '%s\n' "${uri}" >"${tmp}"
   chmod 0600 "${tmp}"
@@ -3544,6 +3564,12 @@ export_client_config() {
   require_root
   [[ -f "${STATE_FILE}" ]] || die "尚未部署节点，找不到状态文件：${STATE_FILE}"
   command -v jq >/dev/null 2>&1 || die "未安装 jq。"
+
+  # 导出只在临时目录重建客户端文件，命令结束即删除，不写入 CLIENT_DIR。
+  local previous_client_dir="${CLIENT_DIR}"
+  EXPORT_CLIENT_TMPDIR="$(mktemp -d)"
+  CLIENT_DIR="${EXPORT_CLIENT_TMPDIR}"
+  trap cleanup_export_tmpdir EXIT
   refresh_client_files_from_state
 
   local tmp
@@ -3569,10 +3595,18 @@ export_client_config() {
     chmod 0600 "${EXPORT_OUTPUT}"
     info "客户端配置已导出到 ${EXPORT_OUTPUT}" >&2
   fi
+  CLIENT_DIR="${previous_client_dir}"
+}
+
+cleanup_export_tmpdir() {
+  if [[ -n "${EXPORT_CLIENT_TMPDIR}" && -d "${EXPORT_CLIENT_TMPDIR}" ]]; then
+    rm -rf -- "${EXPORT_CLIENT_TMPDIR}"
+  fi
 }
 
 DOCTOR_FAILED=0
 DOCTOR_WARNED=0
+EXPORT_CLIENT_TMPDIR=""
 
 doctor_ok() {
   printf '[OK] %s\n' "$*"

@@ -642,6 +642,80 @@ test_xhttp_reality_nginx() {
   )
 }
 
+test_client_uri_completeness() {
+  (
+    local state="${TMP_ROOT}/uri-complete-state.json"
+    local clients="${TMP_ROOT}/uri-complete-clients"
+    local xhttp_uri reality_uri xr_uri extra_enc extra_json xr_extra_enc
+    mkdir -p "${clients}"
+    jq -n '{
+      xhttp: {
+        domain: "x.example.com",
+        uuid: "11111111-1111-4111-8111-111111111111",
+        node_name: "X",
+        port: 10880,
+        path: "/x/"
+      },
+      reality: {
+        domain: "r.example.com",
+        uuid: "22222222-2222-4222-8222-222222222222",
+        node_name: "R",
+        port: 8444,
+        private_key: "PRIVATE",
+        public_key: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        short_id: "aabbccdd",
+        flow: "xtls-rprx-vision"
+      },
+      xhttp_reality: {
+        domain: "xr.example.com",
+        uuid: "33333333-3333-4333-8333-333333333333",
+        node_name: "XR",
+        port: 8448,
+        path: "/xr/",
+        public_key: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+        short_id: "11223344"
+      }
+    }' >"${state}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    NEW_STATE_FILE="${state}"
+    CLIENT_DIR="${clients}"
+    write_xhttp_client
+    write_reality_client
+    write_xhttp_reality_client
+
+    xhttp_uri="$(cat "${clients}/xhttp-x.example.com.uri")"
+    grep -Fq 'fp=chrome' <<<"${xhttp_uri}" || fail "xhttp uri is missing fp"
+    grep -Fq 'alpn=h2' <<<"${xhttp_uri}" || fail "xhttp uri is missing alpn"
+    grep -Fq 'mode=packet-up' <<<"${xhttp_uri}" || fail "xhttp uri is missing mode"
+
+    extra_enc="$(grep -o 'extra=[^&#]*' <<<"${xhttp_uri}" | cut -d= -f2-)"
+    [[ -n "${extra_enc}" ]] || fail "xhttp uri is missing extra"
+    extra_json="$(python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote(sys.argv[1]))' "${extra_enc}")"
+    assert_eq "1" "$(jq -r '.xmux.maxConnections' <<<"${extra_json}")"
+    assert_eq "300" "$(jq -r '.xmux.hMaxReusableSecs' <<<"${extra_json}")"
+    assert_eq "1000" "$(jq -r '.xmux.hMaxRequestTimes' <<<"${extra_json}")"
+    assert_eq "30" "$(jq -r '.xmux.hKeepAlivePeriod' <<<"${extra_json}")"
+    assert_file_contains "${clients}/xhttp-x.example.com.yaml" 'max-connections: "1"'
+
+    reality_uri="$(cat "${clients}/reality-r.example.com.uri")"
+    grep -Fq 'spx=%2F' <<<"${reality_uri}" || fail "reality uri is missing spx"
+    grep -Fq 'support-x25519mlkem768=true' <<<"${reality_uri}" || fail "reality uri is missing support-x25519mlkem768"
+    grep -Fq 'fp=chrome' <<<"${reality_uri}" || fail "reality uri is missing fp"
+    grep -Fq 'flow=xtls-rprx-vision' <<<"${reality_uri}" || fail "reality uri is missing flow"
+    grep -Fq 'security=reality' <<<"${reality_uri}" || fail "reality uri is missing security"
+
+    xr_uri="$(cat "${clients}/xhttp-reality-xr.example.com.uri")"
+    grep -Fq 'spx=%2F' <<<"${xr_uri}" || fail "xhttp-reality uri is missing spx"
+    grep -Fq 'support-x25519mlkem768=true' <<<"${xr_uri}" || fail "xhttp-reality uri is missing support-x25519mlkem768"
+    grep -Fq 'fp=chrome' <<<"${xr_uri}" || fail "xhttp-reality uri is missing fp"
+
+    xr_extra_enc="$(grep -o 'extra=[^&#]*' <<<"${xr_uri}" | cut -d= -f2-)"
+    [[ -n "${xr_extra_enc}" ]] || fail "xhttp-reality uri is missing extra"
+    assert_eq "${extra_json}" "$(python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote(sys.argv[1]))' "${xr_extra_enc}")"
+  )
+}
+
 test_list_export() {
   (
     local base="${TMP_ROOT}/list-export"
@@ -854,6 +928,7 @@ run_test 'config builders' test_config_builders
 run_test 'xhttp reality client' test_xhttp_reality_client
 run_test 'xhttp reality encryption reuse' test_xhttp_reality_encryption_reuse
 run_test 'xhttp reality nginx fallback' test_xhttp_reality_nginx
+run_test 'client uri completeness' test_client_uri_completeness
 run_test 'list export' test_list_export
 run_test 'protocol scope' test_protocol_scope
 run_test 'uninstall xhttp reality state' test_uninstall_xhttp_reality_state
