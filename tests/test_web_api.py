@@ -129,6 +129,7 @@ class WebApiTests(unittest.TestCase):
                 "domains": {"xhttp": "x.example.com"},
                 "email": "admin@example.com",
                 "vless_encryption": "0",
+                "xhttp_mode": "stream-up",
             },
             {"X-CSRF-Token": csrf},
         )
@@ -145,6 +146,8 @@ class WebApiTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual("success", job["status"])
         self.assertTrue(any("--xhttp-domain" in line for line in job["logs"]))
+        self.assertTrue(any("--xhttp-mode" in line for line in job["logs"]))
+        self.assertTrue(any("stream-up" in line for line in job["logs"]))
 
         status, body = self.request(
             "POST",
@@ -180,6 +183,43 @@ class WebApiTests(unittest.TestCase):
         status, html = self.request("GET", "/")
         self.assertEqual(200, status)
         self.assertIn("kp Control", html)
+
+    def test_xhttp_mode_switch(self):
+        status, body = self.request("POST", "/api/login", {"username": "admin", "password": "test-password-123"})
+        self.assertEqual(200, status)
+        csrf = json.loads(body)["csrf"]
+
+        for payload in (
+            {"protocol": "reality", "mode": "auto"},
+            {"protocol": "xhttp", "mode": "bogus"},
+            {"protocol": "xhttp"},
+        ):
+            status, _ = self.request("POST", "/api/xhttp-mode", payload, {"X-CSRF-Token": csrf})
+            self.assertEqual(400, status)
+
+        status, body = self.request(
+            "POST",
+            "/api/xhttp-mode",
+            {"protocol": "xhttp", "mode": "stream-up"},
+            {"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(202, status)
+        job_id = json.loads(body)["job_id"]
+
+        job = None
+        for _ in range(30):
+            status, body = self.request("GET", f"/api/jobs/{job_id}?offset=0")
+            self.assertEqual(200, status)
+            job = json.loads(body)
+            if job["status"] in ("success", "failed"):
+                break
+            time.sleep(0.1)
+        self.assertEqual("success", job["status"])
+        self.assertEqual(
+            [[str(self.fake_kp), "install", "xhttp", "--xhttp-mode", "stream-up", "--no-install-cli"]],
+            job["commands"],
+        )
+        self.assertEqual("1", job["extra_env"]["SKIP_CERT_DRY_RUN"])
 
 
 if __name__ == "__main__":

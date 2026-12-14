@@ -379,6 +379,9 @@ button:focus-visible, input:focus-visible {
 .input-wrap:focus-within { border-color: #71cfbe; box-shadow: 0 0 0 3px rgba(18, 181, 154, 0.09); }
 .input-wrap .icon { width: 14px; height: 14px; color: #9ba6b4; }
 .input-wrap input { width: 100%; min-width: 0; border: 0; outline: 0; color: #354258; font-size: 11px; background: transparent; }
+.input-wrap select { width: 100%; min-width: 0; border: 0; outline: 0; color: #354258; font-size: 11px; background: transparent; appearance: none; -webkit-appearance: none; cursor: pointer; }
+.mode-switch { border: 1px solid #dfe6ee; border-radius: 7px; background: #fff; color: #354258; font-size: 10px; padding: 4px 7px; cursor: pointer; }
+.mode-switch:focus { outline: none; border-color: #71cfbe; box-shadow: 0 0 0 3px rgba(18, 181, 154, 0.09); }
 .field-hint { display: flex; align-items: center; gap: 4px; color: #98a3b1; font-size: 8px; }
 .field-hint.success { color: #20947f; }
 .field-hint .icon { width: 10px; height: 10px; }

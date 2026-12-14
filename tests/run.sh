@@ -286,6 +286,39 @@ SCRIPT
   grep -Fq '未知安装目标：web' <<<"${output}" || fail "kp install web was not removed"
 }
 
+test_kp_mode_routing() {
+  local fake_deploy="${TMP_ROOT}/route-mode-deploy.sh"
+  local args_file="${TMP_ROOT}/route-mode-args"
+  cat >"${fake_deploy}" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${KP_ARGS_FILE}"
+SCRIPT
+  chmod 0755 "${fake_deploy}"
+
+  KP_ARGS_FILE="${args_file}" KP_DEPLOY_SCRIPT="${fake_deploy}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" mode xhttp stream-up </dev/null
+  assert_eq $'install\n--mode\nxhttp\n--xhttp-mode\nstream-up\n--no-install-cli' "$(cat "${args_file}")"
+
+  KP_ARGS_FILE="${args_file}" KP_DEPLOY_SCRIPT="${fake_deploy}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" mode xhttp-reality auto </dev/null
+  assert_eq $'install\n--mode\nxhttp-reality\n--xhttp-reality-mode\nauto\n--no-install-cli' "$(cat "${args_file}")"
+
+  local output rc
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/kp.sh" mode reality stream-up 2>&1)"
+  rc=$?
+  set -e
+  assert_eq 1 "${rc}"
+  grep -Fq '上行模式仅支持' <<<"${output}" || fail "reality mode switch was not rejected"
+
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/kp.sh" mode xhttp bogus 2>&1)"
+  rc=$?
+  set -e
+  assert_eq 1 "${rc}"
+  grep -Fq '上行模式只能是' <<<"${output}" || fail "invalid mode was accepted"
+}
+
 test_install_rejects_legacy_mode() {
   local output rc
   set +e
@@ -936,6 +969,98 @@ test_uninstall_failure_triggers_restore() {
   [[ -f "${TMP_ROOT}/restore-called" ]]
 }
 
+test_xhttp_mode() {
+  (
+    local state="${TMP_ROOT}/mode-state.json"
+    local clients="${TMP_ROOT}/mode-clients"
+    local uri
+    mkdir -p "${clients}"
+    jq -n '{
+      xhttp: {
+        domain: "x.example.com",
+        uuid: "11111111-1111-4111-8111-111111111111",
+        path: "/abc/",
+        node_name: "X",
+        port: 10880,
+        mode: "stream-up"
+      },
+      xhttp_reality: {
+        domain: "xr.example.com",
+        uuid: "33333333-3333-4333-8333-333333333333",
+        node_name: "XR",
+        port: 8448,
+        path: "/xr/",
+        mode: "auto",
+        private_key: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        public_key: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        short_id: "aabb"
+      },
+      reality: null,
+      anytls: null
+    }' >"${state}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+
+    validate_xhttp_mode packet-up || fail "packet-up was rejected"
+    validate_xhttp_mode stream-up || fail "stream-up was rejected"
+    validate_xhttp_mode auto || fail "auto was rejected"
+    if validate_xhttp_mode bogus; then fail "bogus mode was accepted"; fi
+
+    build_xray_config_json "${state}" | jq -e '
+      .inbounds[] | select(.tag == "xhttp-in") |
+      .streamSettings.xhttpSettings.mode == "stream-up"
+    ' >/dev/null || fail "xhttp inbound did not use state mode"
+    build_xray_config_json "${state}" | jq -e '
+      .inbounds[] | select(.tag == "xhttp-reality-in") |
+      .streamSettings.xhttpSettings.mode == "auto"
+    ' >/dev/null || fail "xhttp-reality inbound did not use state mode"
+
+    NEW_STATE_FILE="${state}"
+    CLIENT_DIR="${clients}"
+    write_xhttp_client
+    write_xhttp_reality_client
+    uri="$(cat "${clients}/xhttp-x.example.com.uri")"
+    grep -Fq 'mode=stream-up' <<<"${uri}" || fail "xhttp uri kept the default mode"
+    grep -Fq 'mode: stream-up' "${clients}/xhttp-x.example.com.yaml" || fail "xhttp yaml kept the default mode"
+    uri="$(cat "${clients}/xhttp-reality-xr.example.com.uri")"
+    grep -Fq 'mode=auto' <<<"${uri}" || fail "xhttp-reality uri kept the default mode"
+    grep -Fq 'mode: auto' "${clients}/xhttp-reality-xr.example.com.yaml" || fail "xhttp-reality yaml kept the default mode"
+
+    STATE_FILE="${state}"
+    export_json_content | jq -e '.xhttp.mode == "stream-up" and .xhttp_reality.mode == "auto"' >/dev/null \
+      || fail "json export did not use state mode"
+    export_surge_content >"${TMP_ROOT}/mode-surge.conf"
+    grep -Fq 'xhttp-mode=stream-up' "${TMP_ROOT}/mode-surge.conf" || fail "surge export did not use state mode"
+
+    STATE_DIR="${TMP_ROOT}"
+    NEW_STATE_FILE="${TMP_ROOT}/mode-new-state.json"
+    cp "${state}" "${NEW_STATE_FILE}"
+    XHTTP_VLESS_ENCRYPTION=0
+    XHTTP_MODE_EXPLICIT=0
+    XHTTP_MODE=packet-up
+    prepare_xhttp_node
+    jq -e '.xhttp.mode == "stream-up"' "${NEW_STATE_FILE}" >/dev/null \
+      || fail "install without --xhttp-mode reset the stored mode"
+    XHTTP_MODE_EXPLICIT=1
+    XHTTP_MODE=auto
+    prepare_xhttp_node
+    jq -e '.xhttp.mode == "auto"' "${NEW_STATE_FILE}" >/dev/null \
+      || fail "install with --xhttp-mode did not apply the new mode"
+
+    XHTTP_REALITY_VLESS_ENCRYPTION=0
+    XHTTP_REALITY_MODE_EXPLICIT=0
+    XHTTP_REALITY_MODE=packet-up
+    prepare_xhttp_reality_node
+    jq -e '.xhttp_reality.mode == "auto"' "${NEW_STATE_FILE}" >/dev/null \
+      || fail "install without --xhttp-reality-mode reset the stored mode"
+    XHTTP_REALITY_MODE_EXPLICIT=1
+    XHTTP_REALITY_MODE=stream-up
+    prepare_xhttp_reality_node
+    jq -e '.xhttp_reality.mode == "stream-up"' "${NEW_STATE_FILE}" >/dev/null \
+      || fail "install with --xhttp-reality-mode did not apply the new mode"
+  )
+}
+
 run_test 'shell syntax' test_shell_syntax
 run_test 'version command' test_version
 run_test 'local installer manifest' test_local_installer_manifest
@@ -947,6 +1072,7 @@ run_test 'kp deploy error propagation' test_kp_error_propagation
 run_test 'kp uninstall error propagation' test_uninstall_error_propagation
 run_test 'kp install requires target' test_install_requires_target
 run_test 'kp install target routing' test_install_target_routing
+run_test 'kp mode routing' test_kp_mode_routing
 run_test 'kp install rejects legacy mode' test_install_rejects_legacy_mode
 run_test 'kp bbr target routing' test_bbr_target_routing
 run_test 'BBR benchmark helpers' test_bbr_benchmark_helpers
@@ -958,6 +1084,7 @@ run_test 'secret redaction' test_secret_redaction
 run_test 'process lock' test_process_lock
 run_test 'certificate renewal detection' test_certificate_renewal_detection
 run_test 'config builders' test_config_builders
+run_test 'xhttp mode selection' test_xhttp_mode
 run_test 'xhttp reality client' test_xhttp_reality_client
 run_test 'xhttp reality encryption reuse' test_xhttp_reality_encryption_reuse
 run_test 'xhttp reality nginx fallback' test_xhttp_reality_nginx

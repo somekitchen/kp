@@ -26,6 +26,7 @@ kp - 代理栈管理
 
 命令：
   sudo kp install TARGET [OPTIONS]
+  sudo kp mode TARGET MODE
   sudo kp uninstall TARGET [OPTIONS]
   sudo kp status
   sudo kp nodes
@@ -39,6 +40,7 @@ kp - 代理栈管理
 
 参数：
   TARGET: all / xhttp / reality / xhttp-reality / anytls
+  MODE:   packet-up / stream-up / auto（仅 xhttp 和 xhttp-reality 支持）
   FORMAT: clash / surge / uri / json / list
   kp install/uninstall 必须指定 TARGET；kp bbr 默认查看状态，apply/plan/rollback 需要 sudo
 
@@ -50,6 +52,8 @@ kp - 代理栈管理
 示例：
   sudo kp install xhttp --repair-existing
   sudo kp install xhttp-reality --xhttp-reality-domain xr.example.com
+  sudo kp mode xhttp stream-up
+  sudo kp mode xhttp-reality auto
   sudo kp install all
   sudo kp uninstall xhttp --yes
   sudo kp uninstall all --yes
@@ -323,6 +327,40 @@ MENU
   done
 }
 
+menu_mode() {
+  local choice target mode
+  while true; do
+    cat <<'MENU'
+
+========== XHTTP 上行模式 ==========
+  1. XHTTP -> packet-up
+  2. XHTTP -> stream-up
+  3. XHTTP -> auto
+  4. XHTTP + REALITY -> packet-up
+  5. XHTTP + REALITY -> stream-up
+  6. XHTTP + REALITY -> auto
+  0. 返回主菜单
+MENU
+    read -r -p "请选择 [0-6]: " choice || return 0
+    target=""
+    mode=""
+    case "${choice}" in
+      1) target="xhttp"; mode="packet-up" ;;
+      2) target="xhttp"; mode="stream-up" ;;
+      3) target="xhttp"; mode="auto" ;;
+      4) target="xhttp-reality"; mode="packet-up" ;;
+      5) target="xhttp-reality"; mode="stream-up" ;;
+      6) target="xhttp-reality"; mode="auto" ;;
+      0) return 0 ;;
+      *) echo "无效选项：${choice}" >&2; continue ;;
+    esac
+    if require_deploy_script; then
+      SKIP_CERT_DRY_RUN=1 run_deploy_action install --mode "${target}" "--${target}-mode" "${mode}" --no-install-cli </dev/null || true
+    fi
+    menu_pause
+  done
+}
+
 interactive_menu() {
   if [[ "${EUID}" -ne 0 ]]; then
     echo "交互菜单需要 root 权限，请运行：sudo kp" >&2
@@ -338,15 +376,17 @@ interactive_menu() {
   3. BBR 管理
   4. 导出客户端配置
   5. 卸载节点
+  6. 切换 XHTTP 上行模式
   0. 退出
 MENU
-    read -r -p "请输入数字 [0-5]: " choice || return 0
+    read -r -p "请输入数字 [0-6]: " choice || return 0
     case "${choice}" in
       1) menu_install ;;
       2) menu_view ;;
       3) menu_bbr ;;
       4) menu_export ;;
       5) menu_uninstall ;;
+      6) menu_mode ;;
       0) echo "已退出。" ; return 0 ;;
       *) echo "无效选项：${choice}" >&2 ;;
     esac
@@ -408,6 +448,33 @@ kp_main() {
         exit 1
         ;;
     esac
+    ;;
+  mode)
+    shift
+    target="${1:-}"
+    local_mode="${2:-}"
+    if [[ -z "${target}" || -z "${local_mode}" ]]; then
+      echo "错误：kp mode 需要协议和上行模式：kp mode xhttp|xhttp-reality packet-up|stream-up|auto。" >&2
+      exit 1
+    fi
+    case "${target}" in
+      xhttp|xhttp-reality) ;;
+      *)
+        echo "错误：上行模式仅支持 xhttp 和 xhttp-reality，收到：${target}" >&2
+        exit 1
+        ;;
+    esac
+    case "${local_mode}" in
+      packet-up|stream-up|auto) ;;
+      *)
+        echo "错误：上行模式只能是 packet-up、stream-up 或 auto，收到：${local_mode}" >&2
+        exit 1
+        ;;
+    esac
+    shift 2
+    [[ -f "${DEPLOY_SCRIPT}" ]] || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
+    SKIP_CERT_DRY_RUN="${SKIP_CERT_DRY_RUN:-1}" \
+      exec bash "${DEPLOY_SCRIPT}" install --mode "${target}" "--${target}-mode" "${local_mode}" --no-install-cli "$@" </dev/null
     ;;
   uninstall|u)
     shift

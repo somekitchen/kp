@@ -1,16 +1,17 @@
 # kp
 
-当前版本：`0.3.0`
+当前版本：`0.4.0`
 
 Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI 在同一台服务器上复用公网 443：
 
-- XHTTP：Nginx TLS + XHTTP packet-up
+- XHTTP：Nginx TLS + XHTTP，上行模式可选 `packet-up` / `stream-up` / `auto`
 - REALITY：Xray VLESS TCP + REALITY + Vision
-- XHTTP + REALITY：Xray VLESS XHTTP + REALITY，支持本地 Nginx 静态站回落和可选 ML-KEM VLESS Encryption
+- XHTTP + REALITY：Xray VLESS XHTTP + REALITY，支持本地 Nginx 静态站回落、可选 ML-KEM VLESS Encryption，上行模式同样可选
 - AnyTLS：sing-box
 - Let's Encrypt HTTP-01 证书与自动续期
 - Clash / Surge / URI / JSON 客户端配置导出
 - 安装前检查、配置校验、失败回滚和健康检查
+- 数字交互菜单与 Web 管理面板，均支持切换 XHTTP 上行模式
 
 ## 支持环境
 
@@ -33,8 +34,8 @@ curl -fsSL https://github.com/somekitchen/kp/raw/refs/heads/main/install.sh | su
 
 ```bash
 curl -fsSL -o /tmp/install-kp.sh \
-  https://github.com/somekitchen/kp/raw/refs/tags/v0.3.0/install.sh
-sudo KP_ARCHIVE_URL=https://github.com/somekitchen/kp/releases/download/v0.3.0/kp-v0.3.0.tar.gz \
+  https://github.com/somekitchen/kp/raw/refs/tags/v0.4.0/install.sh
+sudo KP_ARCHIVE_URL=https://github.com/somekitchen/kp/releases/download/v0.4.0/kp-v0.4.0.tar.gz \
   KP_ARCHIVE_SHA256=<发布归档的 SHA-256> \
   bash /tmp/install-kp.sh
 ```
@@ -75,6 +76,7 @@ sudo kp status
 sudo kp nodes
 sudo kp nodes --show-secrets
 sudo kp doctor
+sudo kp mode xhttp stream-up
 kp bbr
 kp bbr status
 sudo kp bbr plan
@@ -88,15 +90,60 @@ sudo kp export --format list
 kp version
 ```
 
-`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单，可直接选择安装、查看状态、BBR、导出和卸载操作。
+`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单：安装、查看状态、BBR、导出、卸载，以及「切换 XHTTP 上行模式」。
 
 快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export、`m`=menu。
 
-`status` 和 `nodes` 默认隐藏 UUID、密码、VLESS Encryption 参数和完整节点 URI。需要在终端显示这些凭据时，显式添加 `--show-secrets` 或设置 `SHOW_SECRETS=1`。
+`status` 和 `nodes` 默认隐藏 UUID、密码、VLESS Encryption 参数和完整节点 URI。需要在终端显示这些凭据时，显式添加 `--show-secrets` 或设置 `SHOW_SECRETS=1`。两者都会显示 XHTTP 上行模式。
 
 `export --format list` 和 `export --format uri` 直接输出节点 URI，每行一个 `vless://` 或 `anytls://` 地址，不包含表头或额外字段。`kp export` 始终把结果打印到标准输出，不写任何文件，也不会改动 `/root/proxy-stack-clients`；需要保存时自行重定向（如 `sudo kp export --format list > nodes.list`）。
 
 `kp bbr` 默认查看当前网络调优状态。`sudo kp bbr plan` 只检测 CPU、内存、默认出口网卡、BBR/fq 支持、Cloudflare 短时上下行带宽和目标 RTT，并预览推荐参数，不修改系统。`sudo kp bbr apply` 会根据带宽、RTT、机器资源和内存上限计算 TCP 缓冲，应用并持久化 BBR/fq、队列深度和连接参数；应用前后默认各执行 5 轮短时测速并取中位数，在备份目录生成 `benchmark.md` 性能对比报告；默认 10 轮测试约消耗 700 MB 流量。`sudo kp bbr rollback` 可恢复最近一次调优。`enable` 保留为 `apply` 的兼容别名。需要关闭自动性能对比时设置 `AUTO_BENCHMARK=0`，也可以通过 `BENCHMARK_ROUNDS`、`BENCHMARK_DOWN_BYTES` 和 `BENCHMARK_UP_BYTES` 调整轮次与流量。
+
+## XHTTP 上行模式
+
+XHTTP 与 XHTTP + REALITY 节点的上行（客户端到服务器）模式可选，默认 `packet-up`，与旧版本行为一致：
+
+| 模式 | 上行行为 | 适用场景 |
+| --- | --- | --- |
+| `packet-up` | 每个上行数据块单独 POST | 默认；报文更细碎，行为更接近普通 HTTP 上传 |
+| `stream-up` | 建立长连接持续上传 | 大流量、低延迟场景，连接保持时间更长 |
+| `auto` | 客户端按网络情况自动选择 | 客户端版本与本机网络不确定时更省心 |
+
+部署时指定：
+
+```bash
+sudo kp install xhttp --xhttp-mode stream-up
+sudo kp install xhttp-reality --xhttp-reality-mode auto
+sudo kp install all --xhttp-mode auto --xhttp-reality-mode auto
+```
+
+已有节点不传 `--xhttp-mode` / `--xhttp-reality-mode` 时沿用状态文件中记录的模式，不会被重置为默认值。
+
+部署后切换：
+
+```bash
+sudo kp mode xhttp packet-up
+sudo kp mode xhttp stream-up
+sudo kp mode xhttp auto
+sudo kp mode xhttp-reality auto
+```
+
+也可以直接调用部署脚本，效果相同：
+
+```bash
+sudo bash scripts/deploy-nginx-proxy-stack.sh install --mode xhttp --xhttp-mode stream-up
+```
+
+切换只重写 Xray 入站配置、客户端 YAML/URI 和导出结果并重启 Xray，不重新申请证书，也不会改动 UUID、路径、端口、REALITY 密钥或 AnyTLS 密码。需要恢复时再次切换到目标模式即可，备份位于 `/etc/nginx-proxy-stack/backups`。
+
+环境变量方式等价于命令行参数：
+
+```bash
+sudo XHTTP_MODE=stream-up XHTTP_REALITY_MODE=auto kp install all
+```
+
+模式是客户端行为：服务端只记录并在导出的配置里写入该值，切换后需要把新的 YAML 或 URI 重新导入客户端才会生效（Clash/Mihomo、Surge、Xray 客户端的字段名分别是 `xhttp-opts.mode`、`xhttp-mode`、`mode`）。
 
 ## 安装模式
 
@@ -120,7 +167,7 @@ sudo kp install xhttp --repair-existing
 
 XHTTP + REALITY 是独立节点类型，使用自有域名和本地 Nginx 静态站回落：
 
-- Xray 入站：VLESS XHTTP + REALITY，packet-up
+- Xray 入站：VLESS XHTTP + REALITY，上行模式默认 `packet-up`
 - 默认内部端口：`127.0.0.1:8448`
 - REALITY 回落目标：`127.0.0.1:8446`
 - 回落站点：`/var/www/<域名>`
@@ -146,6 +193,16 @@ sudo kp install xhttp-reality \
 
 VLESS Encryption 默认关闭。`mlkem` 使用 ML-KEM-768，属于后量子认证；`x25519` 握手更轻但不抗量子。开启后客户端必须同时支持 `REALITY + XHTTP + VLESS Encryption`，移动端和第三方客户端兼容性会比普通 REALITY 更窄。
 
+## Web 管理面板
+
+```bash
+sudo bash /usr/local/lib/kp/scripts/install-web-panel.sh
+```
+
+安装后在浏览器打开 `http://127.0.0.1:8787`，或使用安装脚本打印的 SSH 隧道地址。面板支持状态总览、部署向导、节点管理、配置导出、任务日志与 BBR 调优。
+
+部署向导里可以直接为 XHTTP 与 XHTTP + REALITY 选择上行模式；节点管理卡片上的「上行模式」下拉框可在 `packet-up`、`stream-up`、`auto` 之间切换，变更以任务形式执行并展示完整日志。详细说明见 `web/README.md`。
+
 ## 卸载
 
 ```bash
@@ -159,7 +216,7 @@ sudo kp uninstall xhttp-reality --yes
 
 ## 配置与状态
 
-- 状态文件：`/etc/nginx-proxy-stack/state.json`
+- 状态文件：`/etc/nginx-proxy-stack/state.json`，XHTTP 节点通过 `xhttp.mode`、`xhttp-reality` 节点通过 `xhttp_reality.mode` 记录上行模式
 - 客户端配置：`/root/proxy-stack-clients`
 - 部署备份：`/etc/nginx-proxy-stack/backups`
 - 卸载备份：`/root/proxy-stack-uninstall-backups`
@@ -173,7 +230,7 @@ sudo kp uninstall xhttp-reality --yes
 
 安装、卸载、配置导出、快捷命令更新和 BBR 修改共用 `/run/kp-proxy-stack.lock`。已有 kp 操作执行时会等待最多 30 秒，避免并发修改状态和服务。可通过 `KP_LOCK_FILE` 和 `KP_LOCK_TIMEOUT` 调整。
 
-复用已有证书时，kp 会同时验证证书域名、私钥匹配、有效期和 Certbot renewal 配置；`kp doctor` 也会检查自动续期配置是否有效。
+复用已有证书时，kp 会同时验证证书域名、私钥匹配、有效期和 Certbot renewal 配置；`kp doctor` 也会检查自动续期配置是否有效，并校验状态文件中的上行模式取值。
 
 ## 静态伪装站
 

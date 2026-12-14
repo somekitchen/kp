@@ -114,6 +114,12 @@ XHTTP_UUID="${XHTTP_UUID:-}"
 XHTTP_PATH="${XHTTP_PATH:-}"
 XHTTP_REALITY_UUID="${XHTTP_REALITY_UUID:-}"
 XHTTP_REALITY_PATH="${XHTTP_REALITY_PATH:-}"
+XHTTP_MODE_EXPLICIT=0
+[[ -n "${XHTTP_MODE:-}" ]] && XHTTP_MODE_EXPLICIT=1
+XHTTP_MODE="${XHTTP_MODE:-packet-up}"
+XHTTP_REALITY_MODE_EXPLICIT=0
+[[ -n "${XHTTP_REALITY_MODE:-}" ]] && XHTTP_REALITY_MODE_EXPLICIT=1
+XHTTP_REALITY_MODE="${XHTTP_REALITY_MODE:-packet-up}"
 XHTTP_VLESS_ENCRYPTION="${XHTTP_VLESS_ENCRYPTION:-}"
 XHTTP_VLESS_AUTH_EXPLICIT=0
 [[ -n "${XHTTP_VLESS_AUTH:-}" ]] && XHTTP_VLESS_AUTH_EXPLICIT=1
@@ -195,6 +201,10 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   sudo bash deploy-nginx-proxy-stack.sh install --mode xhttp \
     --xhttp-domain x.http.example.com
 
+切换已有 XHTTP 节点上行模式（packet-up / stream-up / auto）：
+  sudo bash deploy-nginx-proxy-stack.sh install --mode xhttp --xhttp-mode stream-up
+  sudo bash deploy-nginx-proxy-stack.sh install --mode xhttp-reality --xhttp-reality-mode auto
+
   sudo bash deploy-nginx-proxy-stack.sh install --mode reality \
     --reality-domain r.example.com
 
@@ -240,6 +250,10 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   --xhttp-reality-uuid UUID
   --xhttp-reality-path PATH
   --xhttp-reality-port PORT
+  --xhttp-mode packet-up|stream-up|auto
+  XHTTP 上行模式，默认 packet-up
+  --xhttp-reality-mode packet-up|stream-up|auto
+  XHTTP + REALITY 上行模式，默认 packet-up
  --xhttp-vless-encryption 0|1
   为 XHTTP 节点开启 VLESS Encryption，默认 0（关闭）
  --xhttp-vless-auth mlkem|x25519
@@ -291,6 +305,8 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   XHTTP_REALITY_UUID
   XHTTP_REALITY_PATH
   XHTTP_REALITY_PORT=8448
+  XHTTP_MODE=packet-up|stream-up|auto
+  XHTTP_REALITY_MODE=packet-up|stream-up|auto
   REALITY_MIN_CLIENT_VER=1.8.2
   NGINX_HTTPS_FALLBACK_PORT=8446
   ANYTLS_RELAY_PORT=8447
@@ -376,6 +392,13 @@ validate_port() {
   local port="$1"
   [[ "${port}" =~ ^[0-9]+$ ]] || return 1
   ((port >= 1024 && port <= 65535))
+}
+
+validate_xhttp_mode() {
+  case "$1" in
+    packet-up|stream-up|auto) return 0 ;;
+  esac
+  return 1
 }
 
 state_port_or_default() {
@@ -543,6 +566,8 @@ validate_flags() {
     [[ "${XHTTP_REALITY_ENCRYPTION}" =~ ^mlkem768x25519plus\. ]] \
       || die "XHTTP_REALITY_ENCRYPTION 必须是 mlkem768x25519plus 开头的客户端参数。"
   fi
+  validate_xhttp_mode "${XHTTP_MODE}" || die "XHTTP_MODE 只能是 packet-up、stream-up 或 auto。"
+  validate_xhttp_mode "${XHTTP_REALITY_MODE}" || die "XHTTP_REALITY_MODE 只能是 packet-up、stream-up 或 auto。"
   [[ "${XRAY_VERSION}" == "latest" || "${XRAY_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || die "XRAY_VERSION 必须是 latest 或 x.y.z / vx.y.z。"
   [[ "${SING_BOX_VERSION}" == "latest" || "${SING_BOX_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
@@ -623,6 +648,18 @@ parse_args() {
         (($# >= 2)) || die "--xhttp-port 缺少参数。"
         XHTTP_PORT="$2"
         XHTTP_PORT_EXPLICIT=1
+        shift 2
+        ;;
+      --xhttp-mode)
+        (($# >= 2)) || die "--xhttp-mode 缺少参数。"
+        XHTTP_MODE="$2"
+        XHTTP_MODE_EXPLICIT=1
+        shift 2
+        ;;
+      --xhttp-reality-mode)
+        (($# >= 2)) || die "--xhttp-reality-mode 缺少参数。"
+        XHTTP_REALITY_MODE="$2"
+        XHTTP_REALITY_MODE_EXPLICIT=1
         shift 2
         ;;
       --reality-port)
@@ -1811,8 +1848,8 @@ managed_domains_for_mode() {
 }
 
 prepare_xhttp_node() {
-  local existing existing_domain existing_uuid existing_path existing_name existing_port
-  local domain uuid path node_name port node_json other_domain
+  local existing existing_domain existing_uuid existing_path existing_name existing_port existing_mode
+  local domain uuid path node_name port node_json other_domain mode
   existing="$(jq -c '.xhttp // null' "${NEW_STATE_FILE}")"
   existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
   domain="${XHTTP_DOMAIN:-${existing_domain}}"
@@ -1829,6 +1866,7 @@ prepare_xhttp_node() {
   existing_path="$(jq -r 'if . == null then empty else .path // empty end' <<<"${existing}")"
   existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
   existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
+  existing_mode="$(jq -r 'if . == null then empty else .mode // empty end' <<<"${existing}")"
 
   if [[ -n "${existing_uuid}" ]]; then
     [[ -z "${XHTTP_UUID}" || "${XHTTP_UUID}" == "${existing_uuid}" ]] \
@@ -1861,6 +1899,12 @@ prepare_xhttp_node() {
     die "XHTTP 已使用端口 ${existing_port}，不能直接改为 ${XHTTP_PORT}；请先迁移节点。"
   fi
   validate_port "${port}" || die "XHTTP 端口不合法：${port}"
+  if [[ "${XHTTP_MODE_EXPLICIT}" == "1" ]]; then
+    validate_xhttp_mode "${XHTTP_MODE}" || die "XHTTP 上行模式只能是 packet-up、stream-up 或 auto。"
+    mode="${XHTTP_MODE}"
+  else
+    mode="${existing_mode:-${XHTTP_MODE}}"
+  fi
   node_name="${existing_name:-XHTTP-$(site_brand "${domain}")}"
 
   node_json="$(prepare_xhttp_vless_encryption "$(jq -n \
@@ -1869,7 +1913,8 @@ prepare_xhttp_node() {
     --arg path "${path}" \
     --arg node_name "${node_name}" \
     --argjson port "${port}" \
-    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:"packet-up", site_variant:1}')")"
+    --arg mode "${mode}" \
+    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:$mode, site_variant:1}')")"
   set_new_state_node "xhttp" "${node_json}"
 }
 
@@ -1937,8 +1982,8 @@ prepare_reality_node() {
 }
 
 prepare_xhttp_reality_node() {
-  local existing existing_domain existing_uuid existing_path existing_name existing_port existing_private
-  local existing_public existing_short domain uuid path node_name port private_key public_key short_id node_json other_domain key_lines
+  local existing existing_domain existing_uuid existing_path existing_name existing_port existing_mode
+  local existing_private existing_public existing_short domain uuid path node_name port private_key public_key short_id node_json other_domain key_lines mode
   existing="$(jq -c '.xhttp_reality // null' "${NEW_STATE_FILE}")"
   existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
   domain="${XHTTP_REALITY_DOMAIN:-${existing_domain}}"
@@ -1958,6 +2003,7 @@ prepare_xhttp_reality_node() {
   existing_private="$(jq -r 'if . == null then empty else .private_key // empty end' <<<"${existing}")"
   existing_public="$(jq -r 'if . == null then empty else .public_key // empty end' <<<"${existing}")"
   existing_short="$(jq -r 'if . == null then empty else .short_id // empty end' <<<"${existing}")"
+  existing_mode="$(jq -r 'if . == null then empty else .mode // empty end' <<<"${existing}")"
 
   if [[ -n "${existing_uuid}" ]]; then
     [[ -z "${XHTTP_REALITY_UUID}" || "${XHTTP_REALITY_UUID}" == "${existing_uuid}" ]] \
@@ -2002,6 +2048,12 @@ prepare_xhttp_reality_node() {
     die "XHTTP + REALITY 已使用端口 ${existing_port}，不能直接改为 ${XHTTP_REALITY_PORT}；请先迁移节点。"
   fi
   validate_port "${port}" || die "XHTTP + REALITY 端口不合法：${port}"
+  if [[ "${XHTTP_REALITY_MODE_EXPLICIT}" == "1" ]]; then
+    validate_xhttp_mode "${XHTTP_REALITY_MODE}" || die "XHTTP + REALITY 上行模式只能是 packet-up、stream-up 或 auto。"
+    mode="${XHTTP_REALITY_MODE}"
+  else
+    mode="${existing_mode:-${XHTTP_REALITY_MODE}}"
+  fi
   node_name="${existing_name:-XHTTP-REALITY-$(site_brand "${domain}")}"
 
   node_json="$(prepare_xhttp_reality_vless_encryption "$(jq -n \
@@ -2013,7 +2065,8 @@ prepare_xhttp_reality_node() {
     --arg public_key "${public_key}" \
     --arg short_id "${short_id}" \
     --argjson port "${port}" \
-    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:"packet-up", private_key:$private_key, public_key:$public_key, short_id:$short_id, site_variant:4}')")"
+    --arg mode "${mode}" \
+    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:$mode, private_key:$private_key, public_key:$public_key, short_id:$short_id, site_variant:4}')")"
   set_new_state_node "xhttp_reality" "${node_json}"
 }
 
@@ -2648,12 +2701,13 @@ xhttp_extra_json() {
 }
 
 render_xhttp_yaml() {
-  local node domain uuid path node_name node_name_yaml vless_encryption encryption_yaml
+  local node domain uuid path node_name node_name_yaml vless_encryption encryption_yaml mode
   node="$(jq -c '.xhttp // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
   uuid="$(jq -r '.uuid' <<<"${node}")"
   path="$(jq -r '.path' <<<"${node}")"
+  mode="$(jq -r '.mode // "packet-up"' <<<"${node}")"
   node_name="$(jq -r '.node_name' <<<"${node}")"
   node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
   vless_encryption="$(jq -r '.encryption // empty' <<<"${node}")"
@@ -2678,7 +2732,7 @@ render_xhttp_yaml() {
     xhttp-opts:
       host: ${domain}
       path: ${path}
-      mode: packet-up
+      mode: ${mode}
       reuse-settings:
         max-connections: "${XHTTP_MAX_CONNECTIONS}"
         h-max-reusable-secs: "${XHTTP_H_MAX_REUSABLE_SECS}"
@@ -2688,13 +2742,14 @@ CLIENT_XHTTP
 }
 
 render_xhttp_uri() {
-  local node domain uuid path node_name node_name_encoded path_encoded uri
+  local node domain uuid path node_name node_name_encoded path_encoded uri mode
   local vless_encryption encryption_encoded xhttp_extra extra_encoded
   node="$(jq -c '.xhttp // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
   uuid="$(jq -r '.uuid' <<<"${node}")"
   path="$(jq -r '.path' <<<"${node}")"
+  mode="$(jq -r '.mode // "packet-up"' <<<"${node}")"
   node_name="$(jq -r '.node_name' <<<"${node}")"
   vless_encryption="$(jq -r '.encryption // empty' <<<"${node}")"
   node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
@@ -2702,7 +2757,7 @@ render_xhttp_uri() {
   encryption_encoded="$(printf '%s' "${vless_encryption:-none}" | jq -sRr @uri)"
   xhttp_extra="$(xhttp_extra_json)"
   extra_encoded="$(printf '%s' "${xhttp_extra}" | jq -sRr @uri)"
-  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=tls&sni=${domain}&fp=chrome&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2&extra=${extra_encoded}#${node_name_encoded}"
+  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=tls&sni=${domain}&fp=chrome&type=xhttp&host=${domain}&path=${path_encoded}&mode=${mode}&alpn=h2&extra=${extra_encoded}#${node_name_encoded}"
   printf '%s\n' "${uri}"
 }
 
@@ -2727,13 +2782,14 @@ write_xhttp_client() {
 }
 
 render_xhttp_reality_yaml() {
-  local node domain uuid path node_name public_key short_id node_name_yaml
+  local node domain uuid path node_name public_key short_id node_name_yaml mode
   local vless_encryption encryption_yaml
   node="$(jq -c '.xhttp_reality // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
   uuid="$(jq -r '.uuid' <<<"${node}")"
   path="$(jq -r '.path' <<<"${node}")"
+  mode="$(jq -r '.mode // "packet-up"' <<<"${node}")"
   node_name="$(jq -r '.node_name' <<<"${node}")"
   public_key="$(jq -r '.public_key' <<<"${node}")"
   short_id="$(jq -r '.short_id' <<<"${node}")"
@@ -2764,7 +2820,7 @@ render_xhttp_reality_yaml() {
     xhttp-opts:
       host: ${domain}
       path: ${path}
-      mode: packet-up
+      mode: ${mode}
       reuse-settings:
         max-connections: "${XHTTP_MAX_CONNECTIONS}"
         h-max-reusable-secs: "${XHTTP_H_MAX_REUSABLE_SECS}"
@@ -2774,13 +2830,14 @@ CLIENT_XHTTP_REALITY
 }
 
 render_xhttp_reality_uri() {
-  local node domain uuid path node_name public_key short_id node_name_encoded path_encoded uri
+  local node domain uuid path node_name public_key short_id node_name_encoded path_encoded uri mode
   local vless_encryption encryption_encoded xhttp_extra extra_encoded
   node="$(jq -c '.xhttp_reality // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
   uuid="$(jq -r '.uuid' <<<"${node}")"
   path="$(jq -r '.path' <<<"${node}")"
+  mode="$(jq -r '.mode // "packet-up"' <<<"${node}")"
   node_name="$(jq -r '.node_name' <<<"${node}")"
   public_key="$(jq -r '.public_key' <<<"${node}")"
   short_id="$(jq -r '.short_id' <<<"${node}")"
@@ -2790,7 +2847,7 @@ render_xhttp_reality_uri() {
   encryption_encoded="$(printf '%s' "${vless_encryption:-none}" | jq -sRr @uri)"
   xhttp_extra="$(xhttp_extra_json)"
   extra_encoded="$(printf '%s' "${xhttp_extra}" | jq -sRr @uri)"
-  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&spx=%2F&support-x25519mlkem768=${REALITY_SUPPORT_MLKEM}&type=xhttp&host=${domain}&path=${path_encoded}&mode=packet-up&alpn=h2&extra=${extra_encoded}#${node_name_encoded}"
+  uri="vless://${uuid}@${domain}:443?encryption=${encryption_encoded}&security=reality&sni=${domain}&fp=chrome&pbk=${public_key}&sid=${short_id}&spx=%2F&support-x25519mlkem768=${REALITY_SUPPORT_MLKEM}&type=xhttp&host=${domain}&path=${path_encoded}&mode=${mode}&alpn=h2&extra=${extra_encoded}#${node_name_encoded}"
   printf '%s\n' "${uri}"
 }
 
@@ -2949,7 +3006,7 @@ build_xray_config_json() {
             },
             xhttpSettings: {
               path: .path,
-              mode: "packet-up"
+              mode: (.mode // "packet-up")
             }
           }
         }),
@@ -2970,7 +3027,7 @@ build_xray_config_json() {
             },
             xhttpSettings: {
               path: .path,
-              mode: "packet-up"
+              mode: (.mode // "packet-up")
             },
             realitySettings: {
               dest: ("127.0.0.1:" + $fallback_port),
@@ -3086,6 +3143,8 @@ render_stream_config() {
   [[ -n "${xhttp_domain}${reality_domain}${xhttp_reality_domain}${anytls_domain}" ]] || die "没有可部署的节点状态。"
   if [[ -n "${xhttp_domain}" ]]; then
     validate_domain "${xhttp_domain}" || die "XHTTP 状态中的域名不合法。"
+    validate_xhttp_mode "$(jq -r '.xhttp.mode // "packet-up"' "${NEW_STATE_FILE}")" \
+      || die "XHTTP 状态中的上行模式不合法。"
   fi
   if [[ -n "${reality_domain}" ]]; then
     validate_domain "${reality_domain}" || die "REALITY 状态中的域名不合法。"
@@ -3094,6 +3153,8 @@ render_stream_config() {
   if [[ -n "${xhttp_reality_domain}" ]]; then
     validate_domain "${xhttp_reality_domain}" || die "XHTTP + REALITY 状态中的域名不合法。"
     validate_port "${xhttp_reality_port}" || die "XHTTP + REALITY 状态中的端口不合法。"
+    validate_xhttp_mode "$(jq -r '.xhttp_reality.mode // "packet-up"' "${NEW_STATE_FILE}")" \
+      || die "XHTTP + REALITY 状态中的上行模式不合法。"
   fi
   if [[ -n "${anytls_domain}" ]]; then
     validate_domain "${anytls_domain}" || die "AnyTLS 状态中的域名不合法。"
@@ -3281,12 +3342,13 @@ show_nodes() {
   echo "================ 全部节点信息 ================"
 
   if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
-    local xhttp_domain xhttp_uuid xhttp_path xhttp_name xhttp_port cert_file xhttp_encryption xhttp_decryption xhttp_uri
+    local xhttp_domain xhttp_uuid xhttp_path xhttp_name xhttp_port cert_file xhttp_encryption xhttp_decryption xhttp_uri xhttp_mode
     xhttp_domain="$(jq -r '.xhttp.domain' "${STATE_FILE}")"
     xhttp_uuid="$(jq -r '.xhttp.uuid' "${STATE_FILE}")"
     xhttp_path="$(jq -r '.xhttp.path' "${STATE_FILE}")"
     xhttp_name="$(jq -r '.xhttp.node_name' "${STATE_FILE}")"
     xhttp_port="$(jq -r '.xhttp.port' "${STATE_FILE}")"
+    xhttp_mode="$(jq -r '.xhttp.mode // "packet-up"' "${STATE_FILE}")"
     cert_file="/etc/letsencrypt/live/${xhttp_domain}/fullchain.pem"
 
     echo
@@ -3294,7 +3356,8 @@ show_nodes() {
     echo "名称:          ${xhttp_name}"
     echo "域名:          ${xhttp_domain}"
     echo "公网端口:      443"
-    echo "传输协议:      XHTTP packet-up"
+    echo "传输协议:      XHTTP"
+    echo "上行模式:      ${xhttp_mode}"
     if [[ -n "$(jq -r '.xhttp.encryption // empty' "${STATE_FILE}")" ]]; then
       xhttp_auth="$(jq -r '.xhttp.vless_auth // "mlkem"' "${STATE_FILE}")"
       echo "VLESS 加密: 已启用（认证：${xhttp_auth}）"
@@ -3360,7 +3423,7 @@ show_nodes() {
 
   if jq -e '.xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
     local xr_domain xr_uuid xr_path xr_name xr_port xr_public xr_short xr_uri cert_file
-    local xr_encryption xr_decryption xr_auth
+    local xr_encryption xr_decryption xr_auth xr_mode
     xr_domain="$(jq -r '.xhttp_reality.domain' "${STATE_FILE}")"
     xr_uuid="$(jq -r '.xhttp_reality.uuid' "${STATE_FILE}")"
     xr_path="$(jq -r '.xhttp_reality.path' "${STATE_FILE}")"
@@ -3368,6 +3431,7 @@ show_nodes() {
     xr_port="$(jq -r '.xhttp_reality.port' "${STATE_FILE}")"
     xr_public="$(jq -r '.xhttp_reality.public_key' "${STATE_FILE}")"
     xr_short="$(jq -r '.xhttp_reality.short_id' "${STATE_FILE}")"
+    xr_mode="$(jq -r '.xhttp_reality.mode // "packet-up"' "${STATE_FILE}")"
     cert_file="/etc/letsencrypt/live/${xr_domain}/fullchain.pem"
 
     echo
@@ -3375,7 +3439,8 @@ show_nodes() {
     echo "名称:          ${xr_name}"
     echo "域名:          ${xr_domain}"
     echo "公网端口:      443"
-    echo "传输协议:      VLESS XHTTP + REALITY (packet-up)"
+    echo "传输协议:      VLESS XHTTP + REALITY"
+    echo "上行模式:      ${xr_mode}"
     if [[ -n "$(jq -r '.xhttp_reality.encryption // empty' "${STATE_FILE}")" ]]; then
       xr_auth="$(jq -r '.xhttp_reality.vless_auth // "mlkem"' "${STATE_FILE}")"
       xr_encryption="$(jq -r '.xhttp_reality.encryption' "${STATE_FILE}")"
@@ -3504,7 +3569,7 @@ export_clash_content() {
 }
 
 export_surge_content() {
-  local node domain uuid password node_name encryption path public_key short_id flow
+  local node domain uuid password node_name encryption path public_key short_id flow mode
   if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
     node="$(jq -c '.xhttp' "${STATE_FILE}")"
     domain="$(jq -r '.domain' <<<"${node}")"
@@ -3512,10 +3577,11 @@ export_surge_content() {
     node_name="$(jq -r '.node_name' <<<"${node}")"
     encryption="$(jq -r '.encryption // empty' <<<"${node}")"
     path="$(jq -r '.path' <<<"${node}")"
+    mode="$(jq -r '.mode // "packet-up"' <<<"${node}")"
     printf '%s = vless, %s, 443, username=%s, ' "${node_name}" "${domain}" "${uuid}"
     [[ -n "${encryption}" ]] && printf 'encryption=%s, ' "${encryption}"
-    printf 'tls=true, sni=%s, alpn=h2, client-fingerprint=chrome, xhttp=true, xhttp-path=%s, xhttp-host=%s, xhttp-mode=packet-up, xhttp-xmux-max-connections=1, xhttp-xmux-max-reusable-secs=300, xhttp-xmux-max-request-times=1000, xhttp-xmux-keep-alive=30\n' \
-      "${domain}" "${path}" "${domain}"
+    printf 'tls=true, sni=%s, alpn=h2, client-fingerprint=chrome, xhttp=true, xhttp-path=%s, xhttp-host=%s, xhttp-mode=%s, xhttp-xmux-max-connections=1, xhttp-xmux-max-reusable-secs=300, xhttp-xmux-max-request-times=1000, xhttp-xmux-keep-alive=30\n' \
+      "${domain}" "${path}" "${domain}" "${mode}"
   fi
   if jq -e '.xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
     node="$(jq -c '.xhttp_reality' "${STATE_FILE}")"
@@ -3526,10 +3592,11 @@ export_surge_content() {
     public_key="$(jq -r '.public_key' <<<"${node}")"
     short_id="$(jq -r '.short_id' <<<"${node}")"
     encryption="$(jq -r '.encryption // empty' <<<"${node}")"
+    mode="$(jq -r '.mode // "packet-up"' <<<"${node}")"
     printf '%s = vless, %s, 443, username=%s, ' "${node_name}" "${domain}" "${uuid}"
     [[ -n "${encryption}" ]] && printf 'encryption=%s, ' "${encryption}"
-    printf 'sni=%s, reality-public-key=%s, reality-short-id=%s, client-fingerprint=chrome, xhttp=true, xhttp-path=%s, xhttp-host=%s, xhttp-mode=packet-up\n' \
-      "${domain}" "${public_key}" "${short_id}" "${path}" "${domain}"
+    printf 'sni=%s, reality-public-key=%s, reality-short-id=%s, client-fingerprint=chrome, xhttp=true, xhttp-path=%s, xhttp-host=%s, xhttp-mode=%s\n' \
+      "${domain}" "${public_key}" "${short_id}" "${path}" "${domain}" "${mode}"
   fi
 
   if jq -e '.reality != null' "${STATE_FILE}" >/dev/null; then
@@ -3571,7 +3638,7 @@ export_json_content() {
       uuid: .xhttp.uuid,
       encryption: (.xhttp.encryption // null),
       path: .xhttp.path,
-      mode: "packet-up",
+      mode: (.xhttp.mode // "packet-up"),
       alpn: ["h2"]
     } end),
     xhttp_reality: (if .xhttp_reality == null then null else {
@@ -3582,7 +3649,7 @@ export_json_content() {
       uuid: .xhttp_reality.uuid,
       encryption: (.xhttp_reality.encryption // null),
       path: .xhttp_reality.path,
-      mode: "packet-up",
+      mode: (.xhttp_reality.mode // "packet-up"),
       public_key: .xhttp_reality.public_key,
       short_id: .xhttp_reality.short_id,
       fallback: ("127.0.0.1:" + (.https_fallback_port // 8446 | tostring))
@@ -3736,6 +3803,26 @@ show_doctor() {
     state_reality_port="${state_reality_port:-${REALITY_PORT}}"
     state_xhttp_reality_port="${state_xhttp_reality_port:-${XHTTP_REALITY_PORT}}"
     state_anytls_port="${state_anytls_port:-${ANYTLS_PORT}}"
+  fi
+
+  if [[ -f "${STATE_FILE}" ]] && jq -e '.' "${STATE_FILE}" >/dev/null 2>&1; then
+    local state_mode
+    if jq -e '.xhttp != null' "${STATE_FILE}" >/dev/null; then
+      state_mode="$(jq -r '.xhttp.mode // "packet-up"' "${STATE_FILE}")"
+      if validate_xhttp_mode "${state_mode}"; then
+        doctor_ok "XHTTP 上行模式：${state_mode}"
+      else
+        doctor_fail "XHTTP 上行模式不合法：${state_mode}"
+      fi
+    fi
+    if jq -e '.xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
+      state_mode="$(jq -r '.xhttp_reality.mode // "packet-up"' "${STATE_FILE}")"
+      if validate_xhttp_mode "${state_mode}"; then
+        doctor_ok "XHTTP + REALITY 上行模式：${state_mode}"
+      else
+        doctor_fail "XHTTP + REALITY 上行模式不合法：${state_mode}"
+      fi
+    fi
   fi
 
   if [[ "${DOCTOR_FAILED}" -eq 0 ]]; then
@@ -3915,14 +4002,14 @@ show_status() {
   jq -r --arg show "${SHOW_SECRETS}" --arg hidden '<已隐藏，使用 --show-secrets 查看>' '
     def secret($value): if $show == "1" then $value else $hidden end;
     if .xhttp != null then
-      "XHTTP\n 域名: \(.xhttp.domain)\n UUID: \(secret(.xhttp.uuid))\n 路径: \(.xhttp.path)\n 内部端口: \(.xhttp.port)\n VLESS 加密: "
+      "XHTTP\n 域名: \(.xhttp.domain)\n 上行模式: \(.xhttp.mode // "packet-up")\n UUID: \(secret(.xhttp.uuid))\n 路径: \(.xhttp.path)\n 内部端口: \(.xhttp.port)\n VLESS 加密: "
       + (if (.xhttp.decryption // "none") != "none" then "已启用" else "未启用" end)
     else "XHTTP\n  未安装" end,
     if .reality != null then
       "REALITY\n  域名: \(.reality.domain)\n  UUID: \(secret(.reality.uuid))\n  ShortId: \(.reality.short_id)\n  内部端口: \(.reality.port)"
     else "REALITY\n  未安装" end,
     if .xhttp_reality != null then
-      "XHTTP + REALITY\n  域名: \(.xhttp_reality.domain)\n  UUID: \(secret(.xhttp_reality.uuid))\n  路径: \(.xhttp_reality.path)\n  ShortId: \(.xhttp_reality.short_id)\n  内部端口: \(.xhttp_reality.port)\n  本地回落: 127.0.0.1:" + (.https_fallback_port // 8446 | tostring)
+      "XHTTP + REALITY\n  域名: \(.xhttp_reality.domain)\n  上行模式: \(.xhttp_reality.mode // "packet-up")\n  UUID: \(secret(.xhttp_reality.uuid))\n  路径: \(.xhttp_reality.path)\n  ShortId: \(.xhttp_reality.short_id)\n  内部端口: \(.xhttp_reality.port)\n  本地回落: 127.0.0.1:" + (.https_fallback_port // 8446 | tostring)
       + "\n  VLESS 加密: " + (if (.xhttp_reality.decryption // "none") != "none" then "已启用（认证：" + (.xhttp_reality.vless_auth // "mlkem") + "）" else "未启用" end)
     else "XHTTP + REALITY\n  未安装" end,
     if .anytls != null then
@@ -3962,17 +4049,20 @@ show_status() {
 }
 
 print_install_summary() {
-  local xhttp_domain reality_domain xhttp_reality_domain xhttp_reality_state_port xhttp_reality_vless_auth anytls_domain
+  local xhttp_domain reality_domain xhttp_reality_domain xhttp_reality_state_port xhttp_reality_vless_auth anytls_domain xhttp_mode xhttp_reality_mode
   xhttp_domain="$(jq -r '.xhttp.domain // empty' "${STATE_FILE}")"
   reality_domain="$(jq -r '.reality.domain // empty' "${STATE_FILE}")"
   xhttp_reality_domain="$(jq -r '.xhttp_reality.domain // empty' "${STATE_FILE}")"
   xhttp_reality_state_port="$(jq -r '.xhttp_reality.port // empty' "${STATE_FILE}")"
   anytls_domain="$(jq -r '.anytls.domain // empty' "${STATE_FILE}")"
+  xhttp_mode="$(jq -r '.xhttp.mode // empty' "${STATE_FILE}")"
+  xhttp_reality_mode="$(jq -r '.xhttp_reality.mode // empty' "${STATE_FILE}")"
 
   echo
   echo "================ 部署完成 ================"
   if [[ -n "${xhttp_domain}" ]]; then
     echo "XHTTP 域名:      ${xhttp_domain}"
+    echo "XHTTP 上行模式:  ${xhttp_mode:-packet-up}"
     echo "XHTTP 客户端:    ${CLIENT_DIR}/xhttp-${xhttp_domain}.yaml"
     echo "XHTTP URI:       ${CLIENT_DIR}/xhttp-${xhttp_domain}.uri"
     xhttp_decryption="$(jq -r 'if .xhttp.decryption == null or .xhttp.decryption == "none" then empty else .xhttp.decryption end' "${STATE_FILE}")"
@@ -3989,6 +4079,7 @@ print_install_summary() {
   fi
   if [[ -n "${xhttp_reality_domain}" ]]; then
     echo "XHTTP+REALITY 域名: ${xhttp_reality_domain}"
+    echo "XHTTP+REALITY 上行模式: ${xhttp_reality_mode:-packet-up}"
     echo "XHTTP+REALITY 客户端: ${CLIENT_DIR}/xhttp-reality-${xhttp_reality_domain}.yaml"
     echo "XHTTP+REALITY URI: ${CLIENT_DIR}/xhttp-reality-${xhttp_reality_domain}.uri"
     echo "XHTTP+REALITY 内部端口: 127.0.0.1:${xhttp_reality_state_port:-${XHTTP_REALITY_PORT}}"

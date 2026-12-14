@@ -194,6 +194,8 @@ function renderNodes(nodes) {
     const credential = escapeHtml(node.credential || "");
     const uri = escapeHtml(node.uri || "");
     const active = node.status === "running";
+    const supportsMode = node.protocol === "xhttp" || node.protocol === "xhttp-reality";
+    const mode = node.mode || "packet-up";
     const details = [
       ["域名", node.domain],
       ["公网端口", node.port || 443],
@@ -202,10 +204,15 @@ function renderNodes(nodes) {
       [node.flow ? "Flow" : "路径", node.flow || node.path || "-"],
       ["证书", formatCertificateDays(node.cert_expires)],
     ];
+    const modeRow = supportsMode
+      ? `<div><small>上行模式</small><select class="mode-switch" data-mode-protocol="${protocol}" aria-label="切换上行模式">${["packet-up", "stream-up", "auto"]
+          .map((option) => `<option value="${option}"${option === mode ? " selected" : ""}>${option}</option>`)
+          .join("")}</select></div>`
+      : "";
     return `
       <article class="node-detail-card">
         <div class="node-detail-head"><span class="protocol-symbol ${protocol}">${protocol.slice(0, 1).toUpperCase()}</span><div><span class="tag">${protocol.toUpperCase()}</span><h2>${escapeHtml(node.name)}</h2></div><span class="status-pill ${active ? "success" : "neutral"}"><i></i>${active ? "运行中" : "已停止"}</span></div>
-        <div class="node-detail-body">${details.map(([label, value]) => `<div><small>${escapeHtml(label)}</small>${value === null ? `<strong class="secret" data-secret="${credential}">••••••••••••••••</strong>` : `<strong>${escapeHtml(value)}</strong>`}</div>`).join("")}</div>
+        <div class="node-detail-body">${details.map(([label, value]) => `<div><small>${escapeHtml(label)}</small>${value === null ? `<strong class="secret" data-secret="${credential}">••••••••••••••••</strong>` : `<strong>${escapeHtml(value)}</strong>`}</div>`).join("")}${modeRow}</div>
         <div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="${uri}"><svg class="icon"><use href="#i-copy"/></svg>复制 URI</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div>
       </article>`;
   }).join("");
@@ -473,6 +480,8 @@ async function startDeployment() {
           email: $("#deployEmail") ? $("#deployEmail").value.trim() : "",
           vless_encryption: $("#vlessEncryption").checked ? "1" : "0",
           vless_auth: "mlkem",
+          xhttp_mode: $("#xhttpMode") ? $("#xhttpMode").value : "packet-up",
+          xhttp_reality_mode: $("#xhttpRealityMode") ? $("#xhttpRealityMode").value : "packet-up",
         },
       });
       appendTaskLog(`任务已创建：${result.job_id}`);
@@ -519,6 +528,21 @@ async function startDeployment() {
 function closeDeployModal() {
   $("#deployModal").classList.remove("open");
   $("#deployModal").setAttribute("aria-hidden", "true");
+}
+
+async function switchXhttpMode(protocol, mode) {
+  if (demoMode) {
+    showToast("演示模式：未切换上行模式");
+    return;
+  }
+  try {
+    const result = await apiRequest("/api/xhttp-mode", { method: "POST", body: { protocol, mode } });
+    openTaskModal(`正在切换 ${protocol.toUpperCase()} 上行模式`, `目标模式：${mode}。切换会重启 Xray 并重写客户端配置。`);
+    monitorJob(result.job_id);
+  } catch (error) {
+    showToast(error.message);
+    loadDashboard();
+  }
 }
 
 async function updateExportPreview(format) {
@@ -702,6 +726,11 @@ $("#sidebarBackdrop").addEventListener("click", closeSidebar);
 document.addEventListener("click", (event) => {
   const button = event.target.closest(".copy-node");
   if (button) copyText(button.dataset.copy || "");
+});
+
+document.addEventListener("change", (event) => {
+  const select = event.target.closest(".mode-switch");
+  if (select) switchXhttpMode(select.dataset.modeProtocol, select.value);
 });
 
 $("#loginForm").addEventListener("submit", async (event) => {

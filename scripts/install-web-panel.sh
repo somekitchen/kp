@@ -41,10 +41,10 @@ usage() {
 安装 kp Web 管理面板。
 
 交互安装：
-  sudo kp install web
+  sudo bash /usr/local/lib/kp/scripts/install-web-panel.sh
 
 非交互安装：
-  sudo kp install web --non-interactive \
+  sudo bash /usr/local/lib/kp/scripts/install-web-panel.sh --non-interactive \
     --listen 127.0.0.1:8787 \
     --username admin \
     --password-file /root/panel-password
@@ -64,7 +64,7 @@ USAGE
 }
 
 require_root() {
-  [[ "${EUID}" -eq 0 || "${ALLOW_NONROOT}" == "1" ]] || die "请以 root 运行：sudo kp install web"
+  [[ "${EUID}" -eq 0 || "${ALLOW_NONROOT}" == "1" ]] || die "请以 root 运行：sudo bash /usr/local/lib/kp/scripts/install-web-panel.sh"
 }
 
 parse_args() {
@@ -331,7 +331,7 @@ main() {
   install_dependencies
 
   if [[ -f "${SERVICE_FILE}" ]] && systemctl is-active --quiet kp-web.service 2>/dev/null; then
-    die "kp-web.service 已在运行。请先执行 sudo kp uninstall web。"
+    die "kp-web.service 已在运行。请先执行 sudo bash /usr/local/lib/kp/scripts/uninstall-web-panel.sh。"
   fi
 
   choose_access_mode

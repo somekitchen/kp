@@ -23,7 +23,7 @@ usage() {
 卸载 kp Web 管理面板。
 
 用法：
-  sudo kp uninstall web [--yes] [--purge]
+  sudo bash /usr/local/lib/kp/scripts/uninstall-web-panel.sh [--yes] [--purge]
 
 参数：
   -y, --yes    跳过确认
@@ -44,7 +44,7 @@ parse_args() {
 }
 
 require_root() {
-  [[ "${EUID}" -eq 0 || "${ALLOW_NONROOT}" == "1" ]] || die "请以 root 运行：sudo kp uninstall web"
+  [[ "${EUID}" -eq 0 || "${ALLOW_NONROOT}" == "1" ]] || die "请以 root 运行：sudo bash /usr/local/lib/kp/scripts/uninstall-web-panel.sh"
 }
 
 confirm() {

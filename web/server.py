@@ -38,6 +38,8 @@ SCRYPT_N = 2**14
 SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 64
+XHTTP_MODES = ("packet-up", "stream-up", "auto")
+XHTTP_MODE_PROTOCOLS = ("xhttp", "xhttp-reality")
 
 
 def utc_now():
@@ -266,7 +268,7 @@ class JobManager:
         job["next_offset"] = offset + len(job["logs"])
         return job
 
-    def create(self, name, commands):
+    def create(self, name, commands, extra_env=None):
         with self._lock:
             if self._active_id:
                 active = self._jobs.get(self._active_id)
@@ -279,6 +281,7 @@ class JobManager:
                 "status": "queued",
                 "progress": 0,
                 "commands": commands,
+                "extra_env": dict(extra_env or {}),
                 "created_at": utc_now(),
                 "started_at": None,
                 "finished_at": None,
@@ -302,6 +305,8 @@ class JobManager:
         self._append_log(job_id, "[" + utc_now() + "] 任务开始")
         overall_rc = 0
         total = max(1, len(commands))
+        job_env = os.environ.copy()
+        job_env.update(self._jobs[job_id].get("extra_env") or {})
         for index, command in enumerate(commands):
             command_text = " ".join(command)
             self._append_log(job_id, "[" + utc_now() + "] $ " + command_text)
@@ -312,7 +317,7 @@ class JobManager:
                     stderr=subprocess.STDOUT,
                     text=True,
                     bufsize=1,
-                    env=os.environ.copy(),
+                    env=job_env,
                 )
                 assert process.stdout is not None
                 for line in process.stdout:
@@ -446,6 +451,7 @@ def collect_nodes():
                 "credential": node.get(credential_field, ""),
                 "path": node.get("path"),
                 "flow": node.get("flow"),
+                "mode": node.get("mode"),
                 "status": "running" if service_state(
                     "xray-proxy-stack.service" if protocol in ("xhttp", "reality", "xhttp-reality") else "sing-box-anytls.service"
                 ) == "active" else "stopped",
@@ -510,6 +516,12 @@ def build_install_commands(payload):
     auth = str(payload.get("vless_auth", "mlkem"))
     if auth not in ("mlkem", "x25519"):
         raise ValueError("VLESS 认证方式不合法")
+    xhttp_mode = str(payload.get("xhttp_mode", "packet-up"))
+    if xhttp_mode not in XHTTP_MODES:
+        raise ValueError("XHTTP 上行模式不合法")
+    xhttp_reality_mode = str(payload.get("xhttp_reality_mode", "packet-up"))
+    if xhttp_reality_mode not in XHTTP_MODES:
+        raise ValueError("XHTTP + REALITY 上行模式不合法")
 
     domains = {protocol: protocol_domain(payload, protocol) for protocol in protocols}
     if len(set(domains.values())) != len(domains):
@@ -523,10 +535,12 @@ def build_install_commands(payload):
         if email:
             args.extend(["--email", email])
         if "xhttp" in domains:
+            args.extend(["--xhttp-mode", xhttp_mode])
             args.extend(["--xhttp-vless-encryption", encryption])
             if encryption == "1":
                 args.extend(["--xhttp-vless-auth", auth])
         if "xhttp-reality" in domains:
+            args.extend(["--xhttp-reality-mode", xhttp_reality_mode])
             args.extend(["--xhttp-reality-vless-encryption", encryption])
             if encryption == "1":
                 args.extend(["--xhttp-reality-vless-auth", auth])
@@ -701,6 +715,28 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/deploy":
                 commands = build_install_commands(payload)
                 job_id = APP.jobs.create("部署节点", commands)
+                self.send_json(HTTPStatus.ACCEPTED, {"job_id": job_id})
+                return
+            if path == "/api/xhttp-mode":
+                protocol = str(payload.get("protocol", ""))
+                if protocol not in XHTTP_MODE_PROTOCOLS:
+                    raise ValueError("上行模式仅支持 xhttp 和 xhttp-reality")
+                mode = str(payload.get("mode", ""))
+                if mode not in XHTTP_MODES:
+                    raise ValueError("上行模式不合法")
+                command = [
+                    KP_BIN,
+                    "install",
+                    protocol,
+                    "--" + protocol + "-mode",
+                    mode,
+                    "--no-install-cli",
+                ]
+                job_id = APP.jobs.create(
+                    "切换 " + protocol + " 上行模式",
+                    [command],
+                    extra_env={"SKIP_CERT_DRY_RUN": "1"},
+                )
                 self.send_json(HTTPStatus.ACCEPTED, {"job_id": job_id})
                 return
             if path == "/api/doctor":

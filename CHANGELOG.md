@@ -2,21 +2,34 @@
 
 All notable changes to this project are documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-14
+
+### Added
+
+- XHTTP 与 XHTTP + REALITY 节点的上行模式改为可选：`packet-up`（默认）、`stream-up`、`auto`，分别记录在状态文件的 `xhttp.mode` 与 `xhttp_reality.mode`。
+- 新增 `--xhttp-mode` / `--xhttp-reality-mode` 参数，以及 `XHTTP_MODE` / `XHTTP_REALITY_MODE` 环境变量。
+- 新增 `sudo kp mode TARGET MODE` 命令与交互菜单「切换 XHTTP 上行模式」，切换会重写 Xray 入站、客户端 YAML/URI 和导出结果并重启 Xray，不重新申请证书。
+- Web 面板部署向导新增上行模式选择，节点管理新增上行模式下拉切换，并新增 `POST /api/xhttp-mode` 接口。
+- `status`、`nodes`、`doctor` 会输出或校验上行模式；Clash / Surge / JSON / URI 导出均使用状态文件中的模式。
+- REALITY 与 XHTTP + REALITY 分享链接补上 `support-x25519mlkem768=true`，与客户端 YAML 的 `reality-opts` 保持一致。
+- XHTTP 与 XHTTP + REALITY 分享链接补上 `extra`（xmux 复用参数），与客户端 YAML 的 `reuse-settings` 共用同一组值。
 
 ### Changed
 
 - `kp export` 改为纯打印：直接从状态文件渲染到标准输出，不写任何文件（中间临时文件也不再产生），并移除 `--output` 参数；交互菜单导出同样只打印。
-
-### Added
-
-- REALITY 与 XHTTP + REALITY 分享链接补上 `support-x25519mlkem768=true`，与客户端 YAML 的 `reality-opts` 保持一致。
-- XHTTP 与 XHTTP + REALITY 分享链接补上 `extra`（xmux 复用参数），与客户端 YAML 的 `reuse-settings` 共用同一组值。
+- 已有节点重新执行 `install` 且未显式传入模式参数时，沿用状态文件中已记录的模式，不会被重置为默认值。
+- Web 面板任务管理器支持为单个任务附加环境变量，模式切换任务会设置 `SKIP_CERT_DRY_RUN=1`。
+- XHTTP 与 XHTTP + REALITY 的安装、修复、切换共用同一条部署路径，保持事务性备份与失败自动回滚。
 
 ### Fixed
 
 - REALITY 与 XHTTP + REALITY 分享链接补上 `spx=%2F`，与入站的 `spiderX: "/"` 对齐。
 - XHTTP 分享链接补上 `fp=chrome`，与生成的客户端 YAML 中的 `client-fingerprint` 保持一致。
+
+### Docs
+
+- 重写 `README.md`、`web/README.md` 和本变更日志，补充三种上行模式的差异、部署时选择、部署后切换以及客户端重新导入的说明。
+- 修正 Web 面板安装/卸载脚本帮助文本中的命令路径：面板不再通过 `kp install web` 安装。
 
 ## [0.3.0] - 2026-12-08
 
