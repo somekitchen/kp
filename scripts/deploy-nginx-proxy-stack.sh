@@ -57,6 +57,7 @@ SING_BOX_SERVICE_DROPIN_DIR="${SING_BOX_SERVICE_FILE}.d"
 SING_BOX_USER="sing-box-anytls"
 SING_BOX_BIN="/usr/local/bin/sing-box"
 SING_BOX_CERT_DIR="${SING_BOX_CERT_DIR:-/etc/sing-box/anytls}"
+SING_BOX_CERT_ROOT="${SING_BOX_CERT_ROOT:-$(dirname "${SING_BOX_CERT_DIR}")}"
 SING_BOX_CERT_FILE="${SING_BOX_CERT_DIR}/fullchain.pem"
 SING_BOX_KEY_FILE="${SING_BOX_CERT_DIR}/privkey.pem"
 CLIENT_DIR="/root/proxy-stack-clients"
@@ -1345,6 +1346,15 @@ ensure_xray_user() {
   install -d -m 0750 -o root -g "${XRAY_USER}" /usr/local/etc/xray
 }
 
+ensure_sing_box_cert_dir() {
+  # 脚本 umask 077 下 install -d 会把父目录（默认 /etc/sing-box）建成 0700，
+  # 导致 sing-box 用户无法进入目录读取证书，这里显式修正父目录权限。
+  if [[ -n "${SING_BOX_CERT_ROOT}" && "${SING_BOX_CERT_ROOT}" != "/" ]]; then
+    install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CERT_ROOT}"
+  fi
+  install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CERT_DIR}"
+}
+
 ensure_sing_box_user() {
   if ! getent group "${SING_BOX_USER}" >/dev/null 2>&1; then
     groupadd --system "${SING_BOX_USER}"
@@ -1352,7 +1362,8 @@ ensure_sing_box_user() {
   if ! id -u "${SING_BOX_USER}" >/dev/null 2>&1; then
     useradd --system --gid "${SING_BOX_USER}" --home-dir /nonexistent --shell /usr/sbin/nologin "${SING_BOX_USER}"
   fi
-  install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CONFIG_DIR}" "${SING_BOX_CERT_DIR}"
+  install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CONFIG_DIR}"
+  ensure_sing_box_cert_dir
 }
 
 port_is_listening() {
@@ -2398,7 +2409,7 @@ copy_anytls_certificates() {
   local fullchain="/etc/letsencrypt/live/${domain}/fullchain.pem"
   local privkey="/etc/letsencrypt/live/${domain}/privkey.pem"
   [[ -s "${fullchain}" && -s "${privkey}" ]] || die "AnyTLS 证书文件不完整：${domain}"
-  install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CERT_DIR}"
+  ensure_sing_box_cert_dir
   install -m 0640 -o root -g "${SING_BOX_USER}" "${fullchain}" "${SING_BOX_CERT_FILE}"
   install -m 0640 -o root -g "${SING_BOX_USER}" "${privkey}" "${SING_BOX_KEY_FILE}"
 }
@@ -3256,7 +3267,7 @@ systemctl reload nginx
 if [[ -f "${STATE_FILE}" ]]; then
   domain="\$(jq -r '.anytls.domain // empty' "${STATE_FILE}" 2>/dev/null || true)"
   if [[ -n "\${domain}" && -s "/etc/letsencrypt/live/\${domain}/fullchain.pem" ]]; then
-    install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CERT_DIR}"
+    install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CERT_ROOT}" "${SING_BOX_CERT_DIR}"
     install -m 0640 -o root -g "${SING_BOX_USER}" \
       "/etc/letsencrypt/live/\${domain}/fullchain.pem" "${SING_BOX_CERT_FILE}"
     install -m 0640 -o root -g "${SING_BOX_USER}" \
