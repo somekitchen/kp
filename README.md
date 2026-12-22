@@ -15,6 +15,7 @@ Debian/Ubuntu 上的代理栈部署工具。Nginx 协议通过 Nginx stream 按 
 - 数字交互菜单与 Web 管理面板，均支持切换 XHTTP 上行模式
 - `kp ssh status|key-only|password|revert|cancel`：按需关闭或重新开启 SSH 密码登录
 - `kp update`：从最新 `main` 分支更新已安装的 kp 程序
+- `kp fail2ban install|status|banned`：安装 fail2ban 并查看 SSH 防爆破状态及封禁 IP
 
 ## 支持环境
 
@@ -87,6 +88,9 @@ sudo kp ssh password
 sudo kp ssh revert
 sudo kp ssh cancel
 sudo kp update
+sudo kp fail2ban install
+sudo kp fail2ban status
+sudo kp fail2ban banned
 kp bbr
 kp bbr status
 sudo kp bbr plan
@@ -100,7 +104,7 @@ sudo kp export --format list
 kp version
 ```
 
-`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单：安装、查看状态、BBR、导出、卸载、「切换 XHTTP 上行模式」、「SSH 登录认证」，以及「更新 kp」。
+`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单：安装、查看状态、BBR、导出、卸载、「切换 XHTTP 上行模式」、「SSH 登录认证」、「更新 kp」，以及「fail2ban SSH 防爆破」。
 
 快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export、`m`=menu。
 
@@ -149,6 +153,18 @@ sudo kp ssh cancel
 `kp ssh status` 显示 sshd 生效的认证配置、kp 是否写入配置以及当前登录用户可用的公钥数量。`kp ssh cancel`（别名 `kp ssh revert`）移除 kp 写入的 drop-in 或托管块并重载 sshd，之后其它配置文件中的原有设置重新生效；如果原配置本来就关闭了密码登录，取消后仍保持关闭。`00-kp-key-only.conf` 是沿用首版的文件名，内容会随 `key-only` / `password` 命令切换；旧版 kp 写入的 `# kp-ssh-key-only` 标记仍可识别。
 
 启用前请保留一个已登录的 SSH 会话，并另开一个终端确认公钥登录可用。如果不慎被锁在服务器外，可通过云厂商控制台删除 kp 的 drop-in 或托管块后重启 sshd。
+
+## fail2ban SSH 防爆破
+
+```bash
+sudo kp fail2ban install
+sudo kp fail2ban status
+sudo kp fail2ban banned
+```
+
+`install` 通过 `apt-get` 安装 `fail2ban` 和 `python3-systemd`，写入 `/etc/fail2ban/jail.d/kp-sshd.local` 并以 systemd 日志作为 `sshd` jail 的后端：10 分钟内失败 5 次，封禁 1 小时。写入配置后会用 `fail2ban-client -t` 校验，校验或服务启动失败会自动恢复之前的配置。再次执行 `install` 可重复确保配置存在。
+
+`status` 显示 fail2ban 服务状态、sshd jail 当前和累计封禁数量，以及当前封禁 IP 列表；`banned` 只输出当前封禁的 IP。两者都需要 `sudo`。
 
 ## XHTTP 上行模式
 

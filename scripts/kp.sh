@@ -8,6 +8,7 @@ UNINSTALL_SCRIPT="${KP_UNINSTALL_SCRIPT:-${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/un
 BBR_SCRIPT="${KP_BBR_SCRIPT:-${KL_BBR_SCRIPT:-${SCRIPT_DIR}/bbr-network-tune.sh}}"
 SSH_SCRIPT="${KP_SSH_SCRIPT:-${SCRIPT_DIR}/ssh-key-only.sh}"
 UPDATE_SCRIPT="${KP_UPDATE_SCRIPT:-${SCRIPT_DIR}/update-kp.sh}"
+FAIL2BAN_SCRIPT="${KP_FAIL2BAN_SCRIPT:-${SCRIPT_DIR}/fail2ban.sh}"
 LOCK_FILE="${KP_LOCK_FILE:-/run/kp-proxy-stack.lock}"
 LOCK_TIMEOUT="${KP_LOCK_TIMEOUT:-30}"
 STATE_FILE="${KP_STATE_FILE:-${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}}"
@@ -40,6 +41,9 @@ kp - 代理栈管理
   sudo kp ssh revert
   sudo kp ssh cancel
   sudo kp update
+  sudo kp fail2ban install
+  sudo kp fail2ban status
+  sudo kp fail2ban banned
   kp bbr [plan|apply|status|rollback]
   kp bbr enable              enable 是 apply 的兼容别名
   sudo kp export --format FORMAT
@@ -53,6 +57,7 @@ kp - 代理栈管理
   FORMAT: clash / surge / uri / json / list
   kp install/uninstall 必须指定 TARGET；kp bbr 默认查看状态，apply/plan/rollback 需要 sudo
   kp ssh 默认查看状态；key-only 关闭密码登录仅允许公钥，password 开启密码登录，cancel/revert 取消
+  kp fail2ban install 安装并启用 sshd 防爆破，status 查看状态和封禁 IP，banned 仅列出封禁 IP
 
 别名：
   i=install  u=uninstall  s=status
@@ -74,6 +79,7 @@ kp - 代理栈管理
   sudo kp export --format clash
   sudo kp ssh key-only
   sudo kp update
+  sudo kp fail2ban install
 USAGE
 }
 
@@ -125,6 +131,17 @@ run_ssh_action() {
 run_update_action() {
   [[ -f "${UPDATE_SCRIPT}" ]] || die "找不到更新脚本：${UPDATE_SCRIPT}"
   if bash "${UPDATE_SCRIPT}" "$@"; then
+    return 0
+  else
+    local rc=$?
+    echo "操作失败，退出码：${rc}" >&2
+    return "${rc}"
+  fi
+}
+
+run_fail2ban_action() {
+  [[ -f "${FAIL2BAN_SCRIPT}" ]] || die "找不到 fail2ban 脚本：${FAIL2BAN_SCRIPT}"
+  if bash "${FAIL2BAN_SCRIPT}" "$@"; then
     return 0
   else
     local rc=$?
@@ -305,6 +322,28 @@ MENU
   done
 }
 
+menu_fail2ban() {
+  local choice
+  while true; do
+    cat <<'MENU'
+
+========== fail2ban SSH 防爆破 ==========
+  1. 安装并启用 fail2ban
+  2. 查看状态和封禁 IP
+  3. 仅列出当前封禁 IP
+  0. 返回主菜单
+MENU
+    read -r -p "请选择 [0-3]: " choice || return 0
+    case "${choice}" in
+      1) run_fail2ban_action install || true; menu_pause ;;
+      2) run_fail2ban_action status || true; menu_pause ;;
+      3) run_fail2ban_action banned || true; menu_pause ;;
+      0) return 0 ;;
+      *) echo "无效选项：${choice}" >&2 ;;
+    esac
+  done
+}
+
 menu_export() {
   local choice
   while true; do
@@ -471,9 +510,10 @@ interactive_menu() {
   6. 切换 XHTTP 上行模式
   7. SSH 登录认证
   8. 更新 kp
+  9. fail2ban SSH 防爆破
   0. 退出
 MENU
-    read -r -p "请输入数字 [0-8]: " choice || return 0
+    read -r -p "请输入数字 [0-9]: " choice || return 0
     case "${choice}" in
       1) menu_install ;;
       2) menu_view ;;
@@ -483,6 +523,7 @@ MENU
       6) menu_mode ;;
       7) menu_ssh ;;
       8) run_update_action || true; menu_pause ;;
+      9) menu_fail2ban ;;
       0) echo "已退出。" ; return 0 ;;
       *) echo "无效选项：${choice}" >&2 ;;
     esac
@@ -636,6 +677,11 @@ kp_main() {
   update)
     shift
     run_update_action "$@"
+    exit $?
+    ;;
+  fail2ban|f2b)
+    shift
+    run_fail2ban_action "$@"
     exit $?
     ;;
   export|e)

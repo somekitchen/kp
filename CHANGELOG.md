@@ -16,6 +16,8 @@ All notable changes to this project are documented in this file.
 - 本地安装器开始安装 `scripts/ssh-key-only.sh`。
 - 新增 `kp update`：下载 `main` 分支最新归档，使用归档内的安装器更新已安装的程序文件；支持 `KP_UPDATE_URL` 与 `KP_ARCHIVE_SHA256`，下载、解压或校验失败不会改动已安装版本。
 - 交互菜单新增「更新 kp」入口；安装器新增安装 `scripts/update-kp.sh`。
+- 新增 `kp fail2ban install|status|banned`：安装 `fail2ban` 与 `python3-systemd`，配置 systemd 后端的 `sshd` jail（10 分钟内失败 5 次，封禁 1 小时），查看服务状态、封禁数量与封禁 IP 列表，配置校验或启动失败时自动恢复原配置。
+- 交互菜单新增「fail2ban SSH 防爆破」入口；安装器新增安装 `scripts/fail2ban.sh`。
 
 ### Fixed
 

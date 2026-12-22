@@ -177,6 +177,7 @@ SCRIPT
   [[ -x "${base}/lib/kp/scripts/bbr-network-tune.sh" ]]
   [[ -x "${base}/lib/kp/scripts/ssh-key-only.sh" ]]
   [[ -x "${base}/lib/kp/scripts/update-kp.sh" ]]
+  [[ -x "${base}/lib/kp/scripts/fail2ban.sh" ]]
   assert_eq "kp $(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")" "$("${base}/bin/kp" version)"
 
   printf '%s\n' 'installed-layout-password' >"${base}/panel-password"
@@ -760,6 +761,135 @@ SCRIPT
   [[ "${rc}" -ne 0 ]] || fail "kp update should fail when the archive cannot be downloaded"
   grep -Fq '下载 kp 更新包失败' <<<"${output}" || fail "download failure was not reported"
   assert_eq 'kp 9.9.9' "$(bash "${bin_path}" version)"
+}
+
+test_fail2ban_routing() {
+  local fake_f2b="${TMP_ROOT}/route-fail2ban.sh"
+  local args_file="${TMP_ROOT}/route-fail2ban-args"
+  cat >"${fake_f2b}" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${KP_ARGS_FILE}"
+SCRIPT
+  chmod 0755 "${fake_f2b}"
+
+  KP_ARGS_FILE="${args_file}" KP_FAIL2BAN_SCRIPT="${fake_f2b}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" fail2ban install
+  assert_eq 'install' "$(cat "${args_file}")"
+
+  KP_ARGS_FILE="${args_file}" KP_FAIL2BAN_SCRIPT="${fake_f2b}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" fail2ban status
+  assert_eq 'status' "$(cat "${args_file}")"
+
+  KP_ARGS_FILE="${args_file}" KP_FAIL2BAN_SCRIPT="${fake_f2b}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" fail2ban banned
+  assert_eq 'banned' "$(cat "${args_file}")"
+
+  bash "${ROOT_DIR}/scripts/kp.sh" help | grep -Fq 'kp fail2ban install' \
+    || fail "kp help does not mention kp fail2ban install"
+  bash "${ROOT_DIR}/scripts/fail2ban.sh" --help | grep -Fq 'kp fail2ban banned' \
+    || fail "fail2ban.sh --help does not mention banned"
+}
+
+test_fail2ban_install_and_banned() {
+  local base="${TMP_ROOT}/fail2ban-install"
+  local fake_bin="${base}/fake-bin"
+  local output rc
+
+  mkdir -p "${fake_bin}"
+  cat >"${fake_bin}/flock" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+  cat >"${fake_bin}/systemctl" <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >>"${FAKE_F2B_LOG}"
+case "${1:-}" in
+  is-active) echo active ;;
+  restart) [[ "${FAKE_SYSTEMCTL_RESTART_FAIL:-0}" == "1" ]] && exit 1 ;;
+esac
+exit 0
+SCRIPT
+  cat >"${fake_bin}/fail2ban-client" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'fail2ban-client %s\n' "$*" >>"${FAKE_F2B_LOG}"
+case "${1:-}" in
+  -t)
+    [[ "${FAKE_F2B_TEST_FAIL:-0}" != "1" ]] || { echo "ERROR Invalid config" >&2; exit 1; }
+    echo "OK: configuration test is successful"
+    ;;
+  status)
+    [[ "${FAKE_F2B_STATUS_FAIL:-0}" != "1" ]] || { echo "ERROR cannot read jail" >&2; exit 1; }
+    if [[ "${FAKE_F2B_NO_BANS:-0}" == "1" ]]; then
+      cat <<'OUT'
+Status for the jail: sshd
+|- Filter
+|  |- Currently failed: 0
+|  `- Total failed: 1
+`- Actions
+   |- Currently banned: 0
+   |- Total banned: 0
+   `- Banned IP list:
+OUT
+    else
+      cat <<'OUT'
+Status for the jail: sshd
+|- Filter
+|  |- Currently failed: 2
+|  `- Total failed: 7
+`- Actions
+   |- Currently banned: 2
+   |- Total banned: 4
+   `- Banned IP list: 203.0.113.9 198.51.100.7
+OUT
+    fi
+    ;;
+esac
+SCRIPT
+  chmod 0755 "${fake_bin}/flock" "${fake_bin}/systemctl" "${fake_bin}/fail2ban-client"
+
+  export FAKE_F2B_LOG="${base}/calls.log"
+  export PATH="${fake_bin}:${PATH}"
+  export KP_ALLOW_NONROOT=1
+  export KP_FAIL2BAN_SKIP_DEPS=1
+  export KP_FAIL2BAN_JAIL_DIR="${base}/jail.d"
+  export KP_FAIL2BAN_JAIL_FILE="${base}/jail.d/kp-sshd.local"
+  export KP_FAIL2BAN_SERVICE="fail2ban"
+  export KP_LOCK_FILE="${base}/kp.lock"
+
+  bash "${ROOT_DIR}/scripts/fail2ban.sh" install >/dev/null
+  assert_file_contains "${KP_FAIL2BAN_JAIL_FILE}" '# kp-fail2ban: managed by kp'
+  assert_file_contains "${KP_FAIL2BAN_JAIL_FILE}" '[sshd]'
+  assert_file_contains "${KP_FAIL2BAN_JAIL_FILE}" 'enabled = true'
+  assert_file_contains "${KP_FAIL2BAN_JAIL_FILE}" 'backend = systemd'
+  assert_file_contains "${KP_FAIL2BAN_JAIL_FILE}" 'maxretry = 5'
+  assert_file_contains "${KP_FAIL2BAN_JAIL_FILE}" 'findtime = 10m'
+  assert_file_contains "${KP_FAIL2BAN_JAIL_FILE}" 'bantime = 1h'
+  assert_file_contains "${FAKE_F2B_LOG}" 'systemctl enable fail2ban'
+  assert_file_contains "${FAKE_F2B_LOG}" 'systemctl restart fail2ban'
+
+  output="$(bash "${ROOT_DIR}/scripts/fail2ban.sh" status)"
+  grep -Fq '服务：active' <<<"${output}" || fail "fail2ban status should show service state"
+  grep -Fq '当前封禁：2 个' <<<"${output}" || fail "fail2ban status should show current banned count"
+  grep -Fq '累计封禁：4 个' <<<"${output}" || fail "fail2ban status should show total banned count"
+  grep -Fq '封禁 IP：203.0.113.9 198.51.100.7' <<<"${output}" || fail "fail2ban status should list banned IPs"
+
+  output="$(bash "${ROOT_DIR}/scripts/fail2ban.sh" banned)"
+  assert_eq $'203.0.113.9\n198.51.100.7' "${output}"
+
+  output="$(FAKE_F2B_NO_BANS=1 bash "${ROOT_DIR}/scripts/fail2ban.sh" status)"
+  grep -Fq '封禁 IP：无' <<<"${output}" || fail "fail2ban status should say no banned IP"
+  output="$(FAKE_F2B_NO_BANS=1 bash "${ROOT_DIR}/scripts/fail2ban.sh" banned)"
+  grep -Fq '当前没有封禁的 IP' <<<"${output}" || fail "fail2ban banned should handle empty list"
+
+  cp -p "${KP_FAIL2BAN_JAIL_FILE}" "${base}/jail.good"
+  set +e
+  output="$(FAKE_F2B_TEST_FAIL=1 bash "${ROOT_DIR}/scripts/fail2ban.sh" install 2>&1)"
+  rc=$?
+  set -e
+  [[ "${rc}" -ne 0 ]] || fail "fail2ban install should fail when configuration test fails"
+  grep -Fq '配置校验失败' <<<"${output}" || fail "fail2ban config test failure should be reported"
+  cmp -s "${base}/jail.good" "${KP_FAIL2BAN_JAIL_FILE}" || fail "fail2ban install did not restore previous jail config"
 }
 
 test_bbr_benchmark_helpers() {
@@ -1768,6 +1898,8 @@ run_test 'ssh key-only guards' test_ssh_key_only_guards
 run_test 'ssh key-only main-config fallback' test_ssh_key_only_fallback
 run_test 'kp update routing' test_kp_update_routing
 run_test 'kp update' test_kp_update
+run_test 'kp fail2ban routing' test_fail2ban_routing
+run_test 'kp fail2ban install and banned list' test_fail2ban_install_and_banned
 run_test 'BBR benchmark helpers' test_bbr_benchmark_helpers
 run_test 'legacy deploy BBR removed' test_legacy_deploy_bbr_removed
 run_test 'kp uninstall requires target' test_uninstall_requires_target

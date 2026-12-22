@@ -66,6 +66,7 @@ fi
 for file in \
   scripts/bbr-network-tune.sh \
   scripts/deploy-nginx-proxy-stack.sh \
+  scripts/fail2ban.sh \
   scripts/install-web-panel.sh \
   scripts/kp.sh \
   scripts/lib/common.sh \
@@ -85,6 +86,7 @@ done
 install -d -m 0755 "${INSTALL_DIR}" "${INSTALL_DIR}/scripts/lib" "${INSTALL_DIR}/web" "$(dirname "${BIN_PATH}")"
 install -m 0755 "${SOURCE_DIR}/scripts/bbr-network-tune.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/deploy-nginx-proxy-stack.sh" "${INSTALL_DIR}/scripts/"
+install -m 0755 "${SOURCE_DIR}/scripts/fail2ban.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/install-web-panel.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/kp.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/ssh-key-only.sh" "${INSTALL_DIR}/scripts/"
