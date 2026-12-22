@@ -13,7 +13,7 @@ Debian/Ubuntu 上的代理栈部署工具。Nginx 协议通过 Nginx stream 按 
 - Clash / Surge / URI / JSON 客户端配置导出
 - 安装前检查、配置校验、失败回滚和健康检查
 - 数字交互菜单与 Web 管理面板，均支持切换 XHTTP 上行模式
-- `kp ssh status|key-only|revert`：按需关闭 SSH 密码登录，仅允许公钥认证
+- `kp ssh status|key-only|revert|cancel`：按需关闭 SSH 密码登录，仅允许公钥认证
 
 ## 支持环境
 
@@ -83,6 +83,7 @@ sudo kp mode xhttp stream-up
 kp ssh status
 sudo kp ssh key-only
 sudo kp ssh revert
+sudo kp ssh cancel
 kp bbr
 kp bbr status
 sudo kp bbr plan
@@ -114,11 +115,12 @@ kp version
 sudo kp ssh status
 sudo kp ssh key-only
 sudo kp ssh revert
+sudo kp ssh cancel
 ```
 
 `key-only` 会先确认执行 `sudo` 的用户（可用 `--user NAME` 指定）在 `~/.ssh/authorized_keys` 中至少有一个有效公钥，并检查文件与目录权限是否符合 sshd `StrictModes`；没有可用公钥或权限不安全时直接拒绝，不修改任何配置。检查通过后写入 `/etc/ssh/sshd_config.d/00-kp-key-only.conf`，设置 `PubkeyAuthentication yes`、`PasswordAuthentication no`、`KbdInteractiveAuthentication no`、`PermitEmptyPasswords no`、`AuthenticationMethods publickey`，再用 `sshd -t` 和 `sshd -T` 校验语法与生效值后重载 sshd。若 sshd 没有 Include 该目录，则在 `/etc/ssh/sshd_config` 顶部写入带 `# kp-ssh-key-only` 标记的托管块。校验或重载失败会自动回滚。
 
-`kp ssh status` 显示 sshd 生效的认证配置、kp 是否写入配置以及当前登录用户可用的公钥数量。`kp ssh revert` 只移除 kp 写入的 drop-in 或托管块并重载 sshd，之后其它配置文件中的原有设置重新生效；如果原配置本来就关闭了密码登录，撤销后仍保持关闭。
+`kp ssh status` 显示 sshd 生效的认证配置、kp 是否写入配置以及当前登录用户可用的公钥数量。`kp ssh cancel`（别名 `kp ssh revert`）只移除 kp 写入的 drop-in 或托管块并重载 sshd，之后其它配置文件中的原有设置重新生效；如果原配置本来就关闭了密码登录，取消后仍保持关闭。
 
 启用前请保留一个已登录的 SSH 会话，并另开一个终端确认公钥登录可用。如果不慎被锁在服务器外，可通过云厂商控制台删除 kp 的 drop-in 或托管块后重启 sshd。
 

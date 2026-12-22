@@ -27,11 +27,13 @@ usage() {
   kp ssh status [--user USER]
   sudo kp ssh key-only [--user USER]
   sudo kp ssh revert
+  sudo kp ssh cancel
 
 命令：
   status    查看 sshd 当前生效的认证配置和 kp 写入的配置
   key-only  关闭密码登录和键盘交互登录，仅允许 SSH 公钥认证
   revert    移除 kp 写入的仅密钥配置，恢复原有 sshd 配置
+  cancel    同 revert，取消仅密钥登录
 
 --user 用于校验公钥的 SSH 登录用户；默认取 sudo 调用者，没有时取当前用户。
 启用前会检查该用户的 authorized_keys 是否存在、包含有效公钥、权限符合
@@ -520,7 +522,7 @@ enable_key_only() {
   info "  已关闭：PasswordAuthentication、KbdInteractiveAuthentication、PermitEmptyPasswords"
   info "  仅允许：publickey（PubkeyAuthentication yes）"
   info "当前已建立的 SSH 会话不会被断开；请保留当前会话，另开一个窗口确认公钥登录可用。"
-  info "撤销：sudo kp ssh revert"
+  info "取消：sudo kp ssh cancel（或 sudo kp ssh revert）"
 }
 
 revert_key_only() {
@@ -668,7 +670,7 @@ main() {
   fi
 
   case "${action}" in
-    status|key-only|enable|revert|restore)
+    status|key-only|enable|revert|restore|cancel)
       while (($# > 0)); do
         case "$1" in
           --user)
@@ -703,7 +705,7 @@ main() {
   case "${action}" in
     status) status_ssh "${option_user}" ;;
     key-only|enable) enable_key_only "${option_user}" ;;
-    revert|restore) revert_key_only ;;
+    revert|restore|cancel) revert_key_only ;;
   esac
 }
 

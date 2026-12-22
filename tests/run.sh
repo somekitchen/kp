@@ -494,12 +494,20 @@ test_ssh_key_only_flow() {
     || fail "repeated enable duplicated the drop-in marker"
   assert_eq '2' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
 
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" cancel >/dev/null
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "cancel did not remove the drop-in"
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '结论：未关闭密码登录' <<<"${output}" || fail "status should report password login allowed after cancel"
+  assert_eq '3' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only >/dev/null
   bash "${ROOT_DIR}/scripts/ssh-key-only.sh" revert >/dev/null
   [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "revert did not remove the drop-in"
   cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" \
     || fail "drop-in flow unexpectedly changed main sshd_config"
   output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
   grep -Fq '结论：未关闭密码登录' <<<"${output}" || fail "status should report password login allowed after revert"
+  assert_eq '5' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
 }
 
 test_ssh_key_only_guards() {

@@ -36,6 +36,7 @@ kp - 代理栈管理
   sudo kp ssh status
   sudo kp ssh key-only [--user USER]
   sudo kp ssh revert
+  sudo kp ssh cancel
   kp bbr [plan|apply|status|rollback]
   kp bbr enable              enable 是 apply 的兼容别名
   sudo kp export --format FORMAT
@@ -48,7 +49,7 @@ kp - 代理栈管理
   MODE:   packet-up / stream-up / auto（仅 xhttp 和 xhttp-reality 支持）
   FORMAT: clash / surge / uri / json / list
   kp install/uninstall 必须指定 TARGET；kp bbr 默认查看状态，apply/plan/rollback 需要 sudo
-  kp ssh 默认查看状态；key-only 关闭密码登录仅允许公钥，revert 撤销 kp 的配置
+  kp ssh 默认查看状态；key-only 关闭密码登录仅允许公钥，cancel/revert 取消
 
 别名：
   i=install  u=uninstall  s=status
@@ -254,7 +255,7 @@ menu_ssh() {
 ========== SSH 仅密钥登录 ==========
   1. 查看 SSH 登录状态
   2. 关闭密码登录，仅允许密钥
-  3. 撤销 kp 的仅密钥配置
+  3. 取消仅密钥登录（恢复原有 SSH 配置）
   0. 返回主菜单
 MENU
     read -r -p "请选择 [0-3]: " choice || return 0
