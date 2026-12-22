@@ -81,6 +81,7 @@ pk="yes"
 kb="yes"
 ep="no"
 am="any"
+prl="prohibit-password"
 apply() {
   local file="$1"
   [[ -f "${file}" ]] || return 0
@@ -91,6 +92,8 @@ apply() {
   if grep -Eiq '^[[:space:]]*ChallengeResponseAuthentication[[:space:]]+no[[:space:]]*$' "${file}"; then kb="no"; fi
   if grep -Eiq '^[[:space:]]*PermitEmptyPasswords[[:space:]]+no[[:space:]]*$' "${file}"; then ep="no"; fi
   if grep -Eiq '^[[:space:]]*AuthenticationMethods[[:space:]]+publickey[[:space:]]*$' "${file}"; then am="publickey"; fi
+  if grep -Eiq '^[[:space:]]*PermitRootLogin[[:space:]]+yes[[:space:]]*$' "${file}"; then prl="yes"; fi
+  if grep -Eiq '^[[:space:]]*PermitRootLogin[[:space:]]+(prohibit-password|without-password|no)[[:space:]]*$' "${file}"; then prl="without-password"; fi
   return 0
 }
 if [[ "${FAKE_SSHD_INCLUDE_DROPIN:-1}" == "1" ]]; then
@@ -107,6 +110,7 @@ printf 'pubkeyauthentication %s\n' "${pk}"
 printf 'kbdinteractiveauthentication %s\n' "${kb}"
 printf 'permitemptypasswords %s\n' "${ep}"
 printf 'authenticationmethods %s\n' "${am}"
+printf 'permitrootlogin %s\n' "${prl}"
 printf 'strictmodes yes\n'
 SCRIPT
   chmod 0755 "${path}"
@@ -559,6 +563,14 @@ DROPIN
   bash "${ROOT_DIR}/scripts/ssh-key-only.sh" revert >/dev/null
   [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "revert did not remove the auth drop-in"
   cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" || fail "main config changed in the password flow"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" password --user root >/dev/null
+  assert_file_contains "${FAKE_SSHD_DROPIN}" 'PermitRootLogin yes'
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Eq '^PermitRootLogin[[:space:]]+yes$' <<<"${output}" \
+    || fail "password --user root should write PermitRootLogin yes"
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" revert >/dev/null
+  cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" || fail "root password flow changed main config"
 }
 
 test_ssh_key_only_guards() {

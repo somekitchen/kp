@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file.
 - 增加 Snell 的 `status`、`nodes`、`doctor`、备份回滚、`kp uninstall snell` 与 `--purge-snell` 支持。
 - `all` 不自动包含 Snell，避免现有部署意外开放新端口；Snell 必须显式安装。
 - 新增 `kp ssh status|key-only|password|revert|cancel`：关闭 SSH 密码和键盘交互登录、仅允许公钥认证，或重新开启密码登录并保留公钥登录；启用前校验 `authorized_keys` 与 `StrictModes` 权限，`sshd -t`/`sshd -T` 校验失败或重载失败时自动回滚。`cancel` 为 `revert` 的别名，用于取消 kp 的 SSH 认证配置。交互菜单新增「SSH 登录认证」入口。
+- 修复 `kp ssh password` 对 root 用户无法生效的问题：目标用户为 root 时同时写入 `PermitRootLogin yes`，并用 `sshd -T` 校验该值；`kp ssh status` 显示 `PermitRootLogin`，并在 root 仍被限制时提示使用 `--user root`。
 - 本地安装器开始安装 `scripts/ssh-key-only.sh`。
 - 新增 `kp update`：下载 `main` 分支最新归档，使用归档内的安装器更新已安装的程序文件；支持 `KP_UPDATE_URL` 与 `KP_ARCHIVE_SHA256`，下载、解压或校验失败不会改动已安装版本。
 - 交互菜单新增「更新 kp」入口；安装器新增安装 `scripts/update-kp.sh`。

@@ -144,6 +144,8 @@ sudo kp ssh cancel
 
 `kp ssh password` 会重新开启 SSH 密码登录，同时保留公钥登录：它将 kp 的 drop-in 或主配置托管块切换为 `PasswordAuthentication yes`、`KbdInteractiveAuthentication yes`、`AuthenticationMethods any`、`PermitEmptyPasswords no`，并保留 `PubkeyAuthentication yes`。即使原 sshd 配置禁用了密码登录，该命令也会用 kp 托管配置覆盖；校验和失败回滚流程与 `key-only` 相同。这会降低 SSH 安全性，请使用强密码。
 
+目标用户为 `root` 时（`sudo kp ssh password --user root`，或直接以 root 身份执行时的默认用户），还会写入 `PermitRootLogin yes`，否则 root 密码登录仍会被 `PermitRootLogin prohibit-password` 挡住。`kp ssh status` 会显示当前的 `PermitRootLogin`；如果密码认证已开启但 root 仍不能用密码登录，会提示使用 `--user root`。
+
 `kp ssh status` 显示 sshd 生效的认证配置、kp 是否写入配置以及当前登录用户可用的公钥数量。`kp ssh cancel`（别名 `kp ssh revert`）移除 kp 写入的 drop-in 或托管块并重载 sshd，之后其它配置文件中的原有设置重新生效；如果原配置本来就关闭了密码登录，取消后仍保持关闭。`00-kp-key-only.conf` 是沿用首版的文件名，内容会随 `key-only` / `password` 命令切换；旧版 kp 写入的 `# kp-ssh-key-only` 标记仍可识别。
 
 启用前请保留一个已登录的 SSH 会话，并另开一个终端确认公钥登录可用。如果不慎被锁在服务器外，可通过云厂商控制台删除 kp 的 drop-in 或托管块后重启 sshd。

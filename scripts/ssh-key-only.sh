@@ -29,14 +29,14 @@ usage() {
 用法：
   kp ssh status [--user USER]
   sudo kp ssh key-only [--user USER]
-  sudo kp ssh password
+  sudo kp ssh password [--user USER]
   sudo kp ssh revert
   sudo kp ssh cancel
 
 命令：
   status    查看 sshd 当前生效的认证配置和 kp 写入的配置
   key-only  关闭密码登录和键盘交互登录，仅允许 SSH 公钥认证
-  password  开启密码登录，同时保留公钥登录
+  password  开启密码登录，同时保留公钥登录；--user root 时一并允许 root 密码登录
   revert    移除 kp 写入的 SSH 认证配置，恢复原有 sshd 配置
   cancel    同 revert，取消 kp 的 SSH 认证配置
 
@@ -123,6 +123,13 @@ config_allows_password() {
   grep -Eq '^(kbdinteractiveauthentication|challengeresponseauthentication) yes$' <<<"${output}" || return 1
   grep -Eq '^permitemptypasswords no$' <<<"${output}" || return 1
   grep -Eq '^authenticationmethods any$' <<<"${output}" || return 1
+  return 0
+}
+
+config_allows_password_root() {
+  local output="$1"
+  config_allows_password "${output}" || return 1
+  grep -Eq '^permitrootlogin yes$' <<<"${output}" || return 1
   return 0
 }
 
@@ -253,7 +260,7 @@ detect_kbd_keyword() {
 }
 
 config_body() {
-  local policy="$1" keyword="$2"
+  local policy="$1" keyword="$2" root_password="${3:-0}"
   printf 'PubkeyAuthentication yes\n'
   if [[ "${policy}" == "key-only" ]]; then
     printf 'PasswordAuthentication no\n'
@@ -265,6 +272,9 @@ config_body() {
     printf '%s yes\n' "${keyword}"
     printf 'PermitEmptyPasswords no\n'
     printf 'AuthenticationMethods any\n'
+    if [[ "${root_password}" == "1" ]]; then
+      printf 'PermitRootLogin yes\n'
+    fi
   fi
 }
 
@@ -332,12 +342,12 @@ strip_managed_block() {
 }
 
 build_main_with_block() {
-  local policy="$1" keyword="$2" dest="$3"
+  local policy="$1" keyword="$2" root_password="$3" dest="$4"
   local stripped="${SSH_TMP_DIR}/sshd_config.stripped"
   strip_managed_block "${stripped}"
   {
     printf '%s\n' "${BLOCK_BEGIN}"
-    config_body "${policy}" "${keyword}"
+    config_body "${policy}" "${keyword}" "${root_password}"
     printf '%s\n' "${BLOCK_END}"
     cat "${stripped}"
   } > "${dest}"
@@ -434,6 +444,7 @@ apply_auth_policy() {
   local global_output user_output method=""
   local verifier="config_is_key_only"
   local label="仅密钥登录"
+  local root_password=0
 
   if [[ "${policy}" == "password" ]]; then
     verifier="config_allows_password"
@@ -444,6 +455,11 @@ apply_auth_policy() {
   require_sshd
 
   user="$(resolve_user "${explicit_user}")" || exit 1
+
+  if [[ "${policy}" == "password" && "${user}" == "root" ]]; then
+    root_password=1
+    verifier="config_allows_password_root"
+  fi
 
   if ! current_output="$(read_effective_config)"; then
     die "无法读取 sshd 当前生效配置，请先确认 sshd 能正常启动（可运行 sudo sshd -t 查看原因）。未做任何修改。"
@@ -473,7 +489,7 @@ apply_auth_policy() {
   # First try the dedicated drop-in (the normal Debian/Ubuntu layout).
   {
     printf '%s\n' "${DROPIN_MARKER}"
-    config_body "${policy}" "${keyword}"
+    config_body "${policy}" "${keyword}" "${root_password}"
   } > "${tmp}/dropin.new"
   if ! install -d -m 0755 "${SSHD_CONFIG_DIR}"; then
     die "无法创建 ${SSHD_CONFIG_DIR}，未做任何修改。"
@@ -517,7 +533,7 @@ apply_auth_policy() {
     main_target="$(main_config_target)"
     main_mode="$(file_mode "${SSHD_CONFIG}")"
     [[ -n "${main_mode}" ]] || main_mode="0644"
-    build_main_with_block "${policy}" "${keyword}" "${tmp}/main.new"
+    build_main_with_block "${policy}" "${keyword}" "${root_password}" "${tmp}/main.new"
     if ! write_atomic "${main_target}" "${main_mode}" "${tmp}/main.new"; then
       die "无法写入 ${SSHD_CONFIG}，未做任何修改。"
     fi
@@ -554,6 +570,10 @@ apply_auth_policy() {
     info "  公钥文件：${authorized_keys}"
   else
     info "已开启 SSH 密码登录（同时保留公钥登录）。"
+    info "  登录用户：${user}"
+    if [[ "${root_password}" == "1" ]]; then
+      info "  已允许 root 使用密码登录（PermitRootLogin yes）。"
+    fi
   fi
   if [[ "${method}" == "dropin" ]]; then
     info "  配置文件：${AUTH_DROPIN}"
@@ -639,7 +659,7 @@ revert_auth_config() {
 
 status_ssh() {
   local explicit_user="${1:-}"
-  local user output strict password pubkey kbvalue empty methods
+  local user output strict password pubkey kbvalue empty methods rootlogin
   local keyword dropin_state main_state keys_state
   local authorized_keys
 
@@ -660,6 +680,7 @@ status_ssh() {
   empty="$(config_value "${output}" permitemptypasswords)"
   methods="$(config_value "${output}" authenticationmethods)"
   strict="$(config_value "${output}" strictmodes)"
+  rootlogin="$(config_value "${output}" permitrootlogin)"
 
   info "=== SSH 登录认证状态 ==="
   printf '%-32s %s\n' 'PasswordAuthentication' "${password:-unknown}"
@@ -667,6 +688,7 @@ status_ssh() {
   printf '%-32s %s\n' 'PubkeyAuthentication' "${pubkey:-unknown}"
   printf '%-32s %s\n' 'PermitEmptyPasswords' "${empty:-unknown}"
   printf '%-32s %s\n' 'AuthenticationMethods' "${methods:-unknown}"
+  printf '%-32s %s\n' 'PermitRootLogin' "${rootlogin:-unknown}"
   printf '%-32s %s\n' 'StrictModes' "${strict:-unknown}"
 
   dropin_state="未写入"
@@ -689,7 +711,10 @@ status_ssh() {
   elif config_allows_password "${output}"; then
     info "结论：未关闭密码登录（密码登录已开启，公钥登录保留）。"
   else
-    info "结论：未关闭密码登录（当前认证配置未匹配 kp 预设）。"
+  info "结论：未关闭密码登录（当前认证配置未匹配 kp 预设）。"
+  fi
+  if config_allows_password "${output}" && [[ "${rootlogin}" != "yes" ]]; then
+    info "提示：PermitRootLogin 为 ${rootlogin:-unknown}，root 用户仍不能使用密码登录；需要时运行 sudo kp ssh password --user root。"
   fi
 
   user="$(resolve_user "${explicit_user}")" || exit 1
