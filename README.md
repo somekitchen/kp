@@ -154,7 +154,7 @@ sudo kp install xhttp --xhttp-domain xhttp.example.com
 sudo kp install reality --reality-domain reality.example.com
 sudo kp install xhttp-reality --xhttp-reality-domain xhttp-reality.example.com
 sudo kp install anytls --anytls-domain anytls.example.com
-sudo kp install snell --snell-host 203.0.113.10
+sudo kp install snell
 sudo kp install all
 ```
 
@@ -203,15 +203,19 @@ VLESS Encryption 默认关闭。`mlkem` 使用 ML-KEM-768，属于后量子认�
 Snell 节点使用 Surge 官方 `snell-server v5.0.1` 服务端，独立监听端口，不经过 Nginx 的 443 SNI 分流，也不需要域名或 TLS 证书。当前 `kp` 只支持到 Snell v5，不安装 v6 beta 服务端。
 
 ```bash
-sudo kp install snell \
-  --snell-host 203.0.113.10 \
-  --snell-port 6160
+sudo kp install snell
 ```
 
-- `--snell-host`：客户端连接的服务器公网 IPv4 或域名，写入状态和导出配置
+- `--snell-host`：可选；默认自动探测服务器公网 IPv4，需要域名或指定地址时显式传入
 - `--snell-port`：默认 `6160`，TCP 和 UDP 使用同一端口
 - `--snell-psk`：可选；留空时自动生成 64 位十六进制随机 PSK
 - `--rotate-snell-psk`：显式轮换已有 Snell PSK
+
+如果要使用域名或指定连接地址：
+
+```bash
+sudo kp install snell --snell-host snell.example.com
+```
 
 服务端会下载官方 `snell-server-v5.0.1-linux-amd64.zip` 或 `snell-server-v5.0.1-linux-aarch64.zip`，并按仓库中固定的 SHA-256 校验后安装为 `/usr/local/bin/snell-server`。配置位于 `/etc/snell/snell-server.conf`，systemd 服务为 `snell-server.service`。
 

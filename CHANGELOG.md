@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- 新增 Snell v5 部署目标：`sudo kp install snell --snell-host <IPv4或域名> [--snell-port 6160]`。
+- 新增 Snell v5 部署目标：`sudo kp install snell [--snell-host <IPv4或域名>] [--snell-port 6160]`；未指定 `--snell-host` 时自动探测服务器公网 IPv4。
 - 使用 Surge 官方 `snell-server v5.0.1` Linux 二进制，支持 amd64/aarch64，并对固定版本归档做 SHA-256 校验。
 - Snell 独立监听 TCP/UDP 端口（默认 6160），不占用 Nginx 443；生成 systemd 服务、随机 PSK、Surge 客户端文件和 JSON/Surge 导出内容。
 - 增加 Snell 的 `status`、`nodes`、`doctor`、备份回滚、`kp uninstall snell` 与 `--purge-snell` 支持。

@@ -53,7 +53,7 @@ kp - 代理栈管理
 示例：
   sudo kp install xhttp --repair-existing
   sudo kp install xhttp-reality --xhttp-reality-domain xr.example.com
-  sudo kp install snell --snell-host 203.0.113.10 --snell-port 6160
+  sudo kp install snell
   sudo kp mode xhttp stream-up
   sudo kp mode xhttp-reality auto
   sudo kp install all

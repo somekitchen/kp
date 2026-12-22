@@ -291,7 +291,7 @@ Snell 使用官方 v5.0.1 服务端，监听独立端口，不走 Nginx 443 SNI 
   --reality-port PORT
   --anytls-port PORT
   --snell-host HOST
-  Snell 客户端连接的服务器 IPv4 或域名
+  Snell 客户端连接的服务器 IPv4 或域名；默认自动探测服务器公网 IPv4
   --snell-port PORT
   Snell 服务端 TCP/UDP 监听端口，默认 6160
   --snell-psk PSK
@@ -408,20 +408,23 @@ validate_domain() {
   [[ "${domain}" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]]
 }
 
-validate_snell_host() {
+validate_ipv4() {
   local host="$1" octet
   local -a octets
+  [[ "${host}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  IFS=. read -r -a octets <<<"${host}"
+  ((${#octets[@]} == 4)) || return 1
+  for octet in "${octets[@]}"; do
+    [[ "${octet}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
+    ((octet <= 255)) || return 1
+  done
+}
+
+validate_snell_host() {
+  local host="$1"
   [[ -n "${host}" && ${#host} -le 253 ]] || return 1
   validate_domain "${host}" && return 0
-  if [[ "${host}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    IFS=. read -r -a octets <<<"${host}"
-    ((${#octets[@]} == 4)) || return 1
-    for octet in "${octets[@]}"; do
-      [[ "${octet}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
-      ((octet <= 255)) || return 1
-    done
-    return 0
-  fi
+  validate_ipv4 "${host}" && return 0
   [[ "${host}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
 }
 
@@ -1189,17 +1192,36 @@ resolve_domains() {
   fi
 }
 
+detect_snell_public_ipv4() {
+  local endpoint ip
+  for endpoint in \
+    "https://api.ipify.org" \
+    "https://ipv4.icanhazip.com" \
+    "https://ifconfig.me/ip"; do
+    ip="$(curl --noproxy '*' -4fsS --connect-timeout 3 --max-time 5 "${endpoint}" 2>/dev/null || true)"
+    ip="${ip//$'\r'/}"
+    if validate_ipv4 "${ip}"; then
+      printf '%s' "${ip}"
+      return 0
+    fi
+  done
+  return 1
+}
+
 resolve_snell_host() {
-  local existing_host input
+  local existing_host input detected
   existing_host="$(state_value snell host)"
   if [[ -z "${SNELL_HOST}" ]]; then
     if [[ -n "${existing_host}" ]]; then
       SNELL_HOST="${existing_host}"
+    elif detected="$(detect_snell_public_ipv4)"; then
+      SNELL_HOST="${detected}"
+      info "已自动获取 Snell 服务器公网地址：${SNELL_HOST}（如需域名或指定地址，请使用 --snell-host）"
     elif [[ "${INTERACTIVE}" == "1" && -t 0 ]]; then
       read -r -p "Snell 客户端连接地址（服务器公网 IPv4 或域名）: " input
       SNELL_HOST="${input}"
     else
-      die "安装 Snell 时必须提供 --snell-host。"
+      die "无法自动获取 Snell 服务器公网 IPv4，请使用 --snell-host 指定公网 IPv4 或域名。"
     fi
   fi
   validate_snell_host "${SNELL_HOST}" \

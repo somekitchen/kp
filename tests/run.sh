@@ -1152,6 +1152,38 @@ test_snell_config_and_export() {
   )
 }
 
+test_snell_auto_host() {
+  (
+    local base="${TMP_ROOT}/snell-auto"
+    local fake_bin="${TMP_ROOT}/snell-auto-bin"
+    local detected
+    mkdir -p "${base}" "${fake_bin}"
+    cat >"${fake_bin}/curl" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '203.0.113.20\n'
+SCRIPT
+    chmod 0755 "${fake_bin}/curl"
+    export PATH="${fake_bin}:${PATH}"
+
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    STATE_DIR="${base}"
+    STATE_FILE="${base}/state.json"
+    printf '%s\n' '{"snell":null}' >"${STATE_FILE}"
+    SNELL_HOST=""
+    INTERACTIVE=0
+
+    detected="$(detect_snell_public_ipv4)"
+    assert_eq "203.0.113.20" "${detected}"
+    resolve_snell_host >/dev/null
+    assert_eq "203.0.113.20" "${SNELL_HOST}"
+
+    SNELL_HOST="snell.example.com"
+    resolve_snell_host >/dev/null
+    assert_eq "snell.example.com" "${SNELL_HOST}"
+  )
+}
+
 test_snell_uninstall_state() {
   (
     local dir="${TMP_ROOT}/snell-uninstall"
@@ -1335,6 +1367,7 @@ run_test 'certificate renewal detection' test_certificate_renewal_detection
 run_test 'config builders' test_config_builders
 run_test 'xhttp mode selection' test_xhttp_mode
 run_test 'snell config and export' test_snell_config_and_export
+run_test 'snell auto host detection' test_snell_auto_host
 run_test 'snell uninstall state' test_snell_uninstall_state
 run_test 'snell install flow' test_snell_install_flow
 run_test 'uninstall preserves snell' test_uninstall_preserves_snell
