@@ -13,7 +13,7 @@ Debian/Ubuntu 上的代理栈部署工具。Nginx 协议通过 Nginx stream 按 
 - Clash / Surge / URI / JSON 客户端配置导出
 - 安装前检查、配置校验、失败回滚和健康检查
 - 数字交互菜单与 Web 管理面板，均支持切换 XHTTP 上行模式
-- `kp ssh status|key-only|revert|cancel`：按需关闭 SSH 密码登录，仅允许公钥认证
+- `kp ssh status|key-only|password|revert|cancel`：按需关闭或重新开启 SSH 密码登录
 
 ## 支持环境
 
@@ -82,6 +82,7 @@ sudo kp doctor
 sudo kp mode xhttp stream-up
 kp ssh status
 sudo kp ssh key-only
+sudo kp ssh password
 sudo kp ssh revert
 sudo kp ssh cancel
 kp bbr
@@ -97,7 +98,7 @@ sudo kp export --format list
 kp version
 ```
 
-`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单：安装、查看状态、BBR、导出、卸载、「切换 XHTTP 上行模式」，以及「SSH 仅密钥登录」。
+`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单：安装、查看状态、BBR、导出、卸载、「切换 XHTTP 上行模式」，以及「SSH 登录认证」。
 
 快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export、`m`=menu。
 
@@ -107,20 +108,23 @@ kp version
 
 `kp bbr` 默认查看当前网络调优状态。`sudo kp bbr plan` 只检测 CPU、内存、默认出口网卡、BBR/fq 支持、Cloudflare 短时上下行带宽和目标 RTT，并预览推荐参数，不修改系统。`sudo kp bbr apply` 会根据带宽、RTT、机器资源和内存上限计算 TCP 缓冲，应用并持久化 BBR/fq、队列深度和连接参数；应用前后默认各执行 5 轮短时测速并取中位数，在备份目录生成 `benchmark.md` 性能对比报告；默认 10 轮测试约消耗 700 MB 流量。`sudo kp bbr rollback` 可恢复最近一次调优。`enable` 保留为 `apply` 的兼容别名。需要关闭自动性能对比时设置 `AUTO_BENCHMARK=0`，也可以通过 `BENCHMARK_ROUNDS`、`BENCHMARK_DOWN_BYTES` 和 `BENCHMARK_UP_BYTES` 调整轮次与流量。
 
-## SSH 仅密钥登录
+## SSH 登录认证
 
-默认不改动 sshd。需要关闭 SSH 密码登录时显式执行：
+默认不改动 sshd。按需切换为仅密钥登录或重新开启密码登录：
 
 ```bash
 sudo kp ssh status
 sudo kp ssh key-only
+sudo kp ssh password
 sudo kp ssh revert
 sudo kp ssh cancel
 ```
 
-`key-only` 会先确认执行 `sudo` 的用户（可用 `--user NAME` 指定）在 `~/.ssh/authorized_keys` 中至少有一个有效公钥，并检查文件与目录权限是否符合 sshd `StrictModes`；没有可用公钥或权限不安全时直接拒绝，不修改任何配置。检查通过后写入 `/etc/ssh/sshd_config.d/00-kp-key-only.conf`，设置 `PubkeyAuthentication yes`、`PasswordAuthentication no`、`KbdInteractiveAuthentication no`、`PermitEmptyPasswords no`、`AuthenticationMethods publickey`，再用 `sshd -t` 和 `sshd -T` 校验语法与生效值后重载 sshd。若 sshd 没有 Include 该目录，则在 `/etc/ssh/sshd_config` 顶部写入带 `# kp-ssh-key-only` 标记的托管块。校验或重载失败会自动回滚。
+`key-only` 会先确认执行 `sudo` 的用户（可用 `--user NAME` 指定）在 `~/.ssh/authorized_keys` 中至少有一个有效公钥，并检查文件与目录权限是否符合 sshd `StrictModes`；没有可用公钥或权限不安全时直接拒绝，不修改任何配置。检查通过后写入 `/etc/ssh/sshd_config.d/00-kp-key-only.conf`，设置 `PubkeyAuthentication yes`、`PasswordAuthentication no`、`KbdInteractiveAuthentication no`、`PermitEmptyPasswords no`、`AuthenticationMethods publickey`，再用 `sshd -t` 和 `sshd -T` 校验语法与生效值后重载 sshd。若 sshd 没有 Include 该目录，则在 `/etc/ssh/sshd_config` 顶部写入带 `# kp-ssh-auth` 标记的托管块。校验或重载失败会自动回滚。
 
-`kp ssh status` 显示 sshd 生效的认证配置、kp 是否写入配置以及当前登录用户可用的公钥数量。`kp ssh cancel`（别名 `kp ssh revert`）只移除 kp 写入的 drop-in 或托管块并重载 sshd，之后其它配置文件中的原有设置重新生效；如果原配置本来就关闭了密码登录，取消后仍保持关闭。
+`kp ssh password` 会重新开启 SSH 密码登录，同时保留公钥登录：它将 kp 的 drop-in 或主配置托管块切换为 `PasswordAuthentication yes`、`KbdInteractiveAuthentication yes`、`AuthenticationMethods any`、`PermitEmptyPasswords no`，并保留 `PubkeyAuthentication yes`。即使原 sshd 配置禁用了密码登录，该命令也会用 kp 托管配置覆盖；校验和失败回滚流程与 `key-only` 相同。这会降低 SSH 安全性，请使用强密码。
+
+`kp ssh status` 显示 sshd 生效的认证配置、kp 是否写入配置以及当前登录用户可用的公钥数量。`kp ssh cancel`（别名 `kp ssh revert`）移除 kp 写入的 drop-in 或托管块并重载 sshd，之后其它配置文件中的原有设置重新生效；如果原配置本来就关闭了密码登录，取消后仍保持关闭。`00-kp-key-only.conf` 是沿用首版的文件名，内容会随 `key-only` / `password` 命令切换；旧版 kp 写入的 `# kp-ssh-key-only` 标记仍可识别。
 
 启用前请保留一个已登录的 SSH 会话，并另开一个终端确认公钥登录可用。如果不慎被锁在服务器外，可通过云厂商控制台删除 kp 的 drop-in 或托管块后重启 sshd。
 

@@ -35,6 +35,7 @@ kp - 代理栈管理
   sudo kp doctor
   sudo kp ssh status
   sudo kp ssh key-only [--user USER]
+  sudo kp ssh password
   sudo kp ssh revert
   sudo kp ssh cancel
   kp bbr [plan|apply|status|rollback]
@@ -49,7 +50,7 @@ kp - 代理栈管理
   MODE:   packet-up / stream-up / auto（仅 xhttp 和 xhttp-reality 支持）
   FORMAT: clash / surge / uri / json / list
   kp install/uninstall 必须指定 TARGET；kp bbr 默认查看状态，apply/plan/rollback 需要 sudo
-  kp ssh 默认查看状态；key-only 关闭密码登录仅允许公钥，cancel/revert 取消
+  kp ssh 默认查看状态；key-only 关闭密码登录仅允许公钥，password 开启密码登录，cancel/revert 取消
 
 别名：
   i=install  u=uninstall  s=status
@@ -252,13 +253,14 @@ menu_ssh() {
   while true; do
     cat <<'MENU'
 
-========== SSH 仅密钥登录 ==========
+========== SSH 登录认证 ==========
   1. 查看 SSH 登录状态
   2. 关闭密码登录，仅允许密钥
-  3. 取消仅密钥登录（恢复原有 SSH 配置）
+  3. 开启密码登录（保留公钥登录）
+  4. 取消 kp 的 SSH 认证配置（恢复原配置）
   0. 返回主菜单
 MENU
-    read -r -p "请选择 [0-3]: " choice || return 0
+    read -r -p "请选择 [0-4]: " choice || return 0
     case "${choice}" in
       1) run_ssh_action status || true; menu_pause ;;
       2)
@@ -272,7 +274,17 @@ MENU
         fi
         menu_pause
         ;;
-      3) run_ssh_action revert || true; menu_pause ;;
+      3)
+        echo "将开启 SSH 密码登录，同时保留公钥登录。"
+        read -r -p "输入 yes 确认执行：" confirm || return 0
+        if [[ "${confirm}" == "yes" ]]; then
+          run_ssh_action password || true
+        else
+          echo "已取消。"
+        fi
+        menu_pause
+        ;;
+      4) run_ssh_action revert || true; menu_pause ;;
       0) return 0 ;;
       *) echo "无效选项：${choice}" >&2 ;;
     esac
@@ -443,7 +455,7 @@ interactive_menu() {
   4. 导出客户端配置
   5. 卸载节点
   6. 切换 XHTTP 上行模式
-  7. SSH 仅密钥登录
+  7. SSH 登录认证
   0. 退出
 MENU
     read -r -p "请输入数字 [0-7]: " choice || return 0

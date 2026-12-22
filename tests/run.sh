@@ -465,6 +465,10 @@ SCRIPT
     bash "${ROOT_DIR}/scripts/kp.sh" ssh key-only
   assert_eq 'key-only' "$(cat "${args_file}")"
 
+  KP_ARGS_FILE="${args_file}" KP_SSH_SCRIPT="${fake_ssh}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" ssh password
+  assert_eq 'password' "$(cat "${args_file}")"
+
   bash "${ROOT_DIR}/scripts/kp.sh" help | grep -Fq 'kp ssh key-only' \
     || fail "kp help does not mention kp ssh key-only"
 }
@@ -490,15 +494,24 @@ test_ssh_key_only_flow() {
   grep -Fq '结论：已关闭密码登录，仅允许公钥认证。' <<<"${output}" || fail "status should report key-only after enable"
 
   bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only >/dev/null
-  [[ "$(grep -cF '# kp-ssh-key-only: managed by kp' "${FAKE_SSHD_DROPIN}")" -eq 1 ]] \
+  [[ "$(grep -cF '# kp-ssh-auth: managed by kp' "${FAKE_SSHD_DROPIN}")" -eq 1 ]] \
     || fail "repeated enable duplicated the drop-in marker"
   assert_eq '2' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" password >/dev/null
+  assert_file_contains "${FAKE_SSHD_DROPIN}" 'PasswordAuthentication yes'
+  assert_file_contains "${FAKE_SSHD_DROPIN}" 'KbdInteractiveAuthentication yes'
+  assert_file_contains "${FAKE_SSHD_DROPIN}" 'AuthenticationMethods any'
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '结论：未关闭密码登录（密码登录已开启，公钥登录保留）。' <<<"${output}" \
+    || fail "status should report password login enabled after password command"
+  assert_eq '3' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
 
   bash "${ROOT_DIR}/scripts/ssh-key-only.sh" cancel >/dev/null
   [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "cancel did not remove the drop-in"
   output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
   grep -Fq '结论：未关闭密码登录' <<<"${output}" || fail "status should report password login allowed after cancel"
-  assert_eq '3' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
+  assert_eq '4' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
 
   bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only >/dev/null
   bash "${ROOT_DIR}/scripts/ssh-key-only.sh" revert >/dev/null
@@ -507,7 +520,44 @@ test_ssh_key_only_flow() {
     || fail "drop-in flow unexpectedly changed main sshd_config"
   output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
   grep -Fq '结论：未关闭密码登录' <<<"${output}" || fail "status should report password login allowed after revert"
-  assert_eq '5' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
+  assert_eq '6' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
+}
+
+test_ssh_password_login_command() {
+  local base="${TMP_ROOT}/ssh-password-login"
+  local output
+  prepare_ssh_test_env "${base}"
+  cp "${base}/etc/sshd_config" "${base}/sshd_config.orig"
+
+  # Simulate a drop-in written by the previous kp release (legacy marker).
+  cat >"${FAKE_SSHD_DROPIN}" <<'DROPIN'
+# kp-ssh-key-only: managed by kp
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+AuthenticationMethods publickey
+DROPIN
+  chmod 644 "${FAKE_SSHD_DROPIN}"
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '结论：已关闭密码登录，仅允许公钥认证。' <<<"${output}" || fail "legacy drop-in should be recognized as key-only"
+  grep -Fq 'kp drop-in：已写入' <<<"${output}" || fail "legacy drop-in should be recognized as kp-managed"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" password >/dev/null
+  assert_file_contains "${FAKE_SSHD_DROPIN}" '# kp-ssh-auth: managed by kp'
+  assert_file_contains "${FAKE_SSHD_DROPIN}" 'PasswordAuthentication yes'
+  assert_file_contains "${FAKE_SSHD_DROPIN}" 'AuthenticationMethods any'
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '密码登录已开启' <<<"${output}" || fail "password command should enable password login over legacy config"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only >/dev/null
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '结论：已关闭密码登录，仅允许公钥认证。' <<<"${output}" \
+    || fail "key-only should replace an enabled password login config"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" revert >/dev/null
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "revert did not remove the auth drop-in"
+  cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" || fail "main config changed in the password flow"
 }
 
 test_ssh_key_only_guards() {
@@ -583,12 +633,18 @@ test_ssh_key_only_fallback() {
 
   bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only >/dev/null
   [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "drop-in should be removed when sshd does not include it"
-  assert_eq '# kp-ssh-key-only: begin' "$(sed -n '1p' "${base}/etc/sshd_config")"
-  assert_file_contains "${base}/etc/sshd_config" '# kp-ssh-key-only: end'
+  assert_eq '# kp-ssh-auth: begin' "$(sed -n '1p' "${base}/etc/sshd_config")"
+  assert_file_contains "${base}/etc/sshd_config" '# kp-ssh-auth: end'
   assert_file_contains "${base}/etc/sshd_config" 'AuthenticationMethods publickey'
 
   output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
   grep -Fq '结论：已关闭密码登录，仅允许公钥认证。' <<<"${output}" || fail "status should report key-only via the main config block"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" password >/dev/null
+  assert_file_contains "${base}/etc/sshd_config" 'PasswordAuthentication yes'
+  assert_file_contains "${base}/etc/sshd_config" 'AuthenticationMethods any'
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '密码登录已开启' <<<"${output}" || fail "password command should replace the main-config block"
 
   bash "${ROOT_DIR}/scripts/ssh-key-only.sh" revert >/dev/null
   cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" \
@@ -1597,6 +1653,7 @@ run_test 'kp install rejects legacy mode' test_install_rejects_legacy_mode
 run_test 'kp bbr target routing' test_bbr_target_routing
 run_test 'kp ssh target routing' test_ssh_target_routing
 run_test 'ssh key-only flow' test_ssh_key_only_flow
+run_test 'ssh password login command' test_ssh_password_login_command
 run_test 'ssh key-only guards' test_ssh_key_only_guards
 run_test 'ssh key-only main-config fallback' test_ssh_key_only_fallback
 run_test 'BBR benchmark helpers' test_bbr_benchmark_helpers

@@ -2,22 +2,25 @@
 set -Eeuo pipefail
 umask 022
 
-# SSH key-only login for kp.
+# SSH authentication policy for kp: key-only or password login.
 # Writes a dedicated sshd drop-in (or, if sshd does not include the drop-in
 # directory, a marked block at the top of sshd_config) and verifies the
 # effective configuration with `sshd -T` before (re)loading sshd.
-# Nothing is changed unless the invoking SSH user already has a usable key.
+# Key-only mode is refused unless the invoking SSH user already has a usable key.
 
 SSHD_CONFIG="${KP_SSHD_CONFIG:-/etc/ssh/sshd_config}"
 SSHD_CONFIG_DIR="${KP_SSHD_CONFIG_DIR:-$(dirname -- "${SSHD_CONFIG}")/sshd_config.d}"
-KEY_ONLY_DROPIN="${KP_SSH_DROPIN:-${SSHD_CONFIG_DIR}/00-kp-key-only.conf}"
+AUTH_DROPIN="${KP_SSH_DROPIN:-${SSHD_CONFIG_DIR}/00-kp-key-only.conf}"
 SSHD_BIN="${KP_SSHD_BIN:-}"
 ALLOW_NONROOT="${KP_ALLOW_NONROOT:-0}"
 RELOAD_CMD="${KP_SSH_RELOAD_CMD:-}"
 
-DROPIN_MARKER="# kp-ssh-key-only: managed by kp"
-BLOCK_BEGIN="# kp-ssh-key-only: begin"
-BLOCK_END="# kp-ssh-key-only: end"
+DROPIN_MARKER="# kp-ssh-auth: managed by kp"
+LEGACY_DROPIN_MARKER="# kp-ssh-key-only: managed by kp"
+BLOCK_BEGIN="# kp-ssh-auth: begin"
+BLOCK_END="# kp-ssh-auth: end"
+LEGACY_BLOCK_BEGIN="# kp-ssh-key-only: begin"
+LEGACY_BLOCK_END="# kp-ssh-key-only: end"
 
 SSH_TMP_DIR=""
 
@@ -26,20 +29,22 @@ usage() {
 用法：
   kp ssh status [--user USER]
   sudo kp ssh key-only [--user USER]
+  sudo kp ssh password
   sudo kp ssh revert
   sudo kp ssh cancel
 
 命令：
   status    查看 sshd 当前生效的认证配置和 kp 写入的配置
   key-only  关闭密码登录和键盘交互登录，仅允许 SSH 公钥认证
-  revert    移除 kp 写入的仅密钥配置，恢复原有 sshd 配置
-  cancel    同 revert，取消仅密钥登录
+  password  开启密码登录，同时保留公钥登录
+  revert    移除 kp 写入的 SSH 认证配置，恢复原有 sshd 配置
+  cancel    同 revert，取消 kp 的 SSH 认证配置
 
---user 用于校验公钥的 SSH 登录用户；默认取 sudo 调用者，没有时取当前用户。
-启用前会检查该用户的 authorized_keys 是否存在、包含有效公钥、权限符合
+--user 用于校验公钥或 Match 规则的 SSH 登录用户；默认取 sudo 调用者，没有时取当前用户。
+key-only 启用前会检查该用户的 authorized_keys 是否存在、包含有效公钥、权限符合
 sshd StrictModes；检查失败不会修改任何配置。
 
-kp 优先写入 /etc/ssh/sshd_config.d/00-kp-key-only.conf。如果当前 sshd
+kp 优先写入 /etc/ssh/sshd_config.d/00-kp-key-only.conf（文件名沿用首版，内容随策略更新）。如果当前 sshd
 没有加载这个目录，则会在 /etc/ssh/sshd_config 顶部写入带标记的托管块。
 EOF
 }
@@ -109,6 +114,20 @@ config_is_key_only() {
   grep -Eq '^permitemptypasswords no$' <<<"${output}" || return 1
   grep -Eq '^authenticationmethods publickey$' <<<"${output}" || return 1
   return 0
+}
+
+config_allows_password() {
+  local output="$1"
+  grep -Eq '^passwordauthentication yes$' <<<"${output}" || return 1
+  grep -Eq '^pubkeyauthentication yes$' <<<"${output}" || return 1
+  grep -Eq '^(kbdinteractiveauthentication|challengeresponseauthentication) yes$' <<<"${output}" || return 1
+  grep -Eq '^permitemptypasswords no$' <<<"${output}" || return 1
+  grep -Eq '^authenticationmethods any$' <<<"${output}" || return 1
+  return 0
+}
+
+is_managed_dropin() {
+  grep -qF -e "${DROPIN_MARKER}" -e "${LEGACY_DROPIN_MARKER}" -- "$1" 2>/dev/null
 }
 
 validate_user_name() {
@@ -234,12 +253,19 @@ detect_kbd_keyword() {
 }
 
 config_body() {
-  local keyword="$1"
+  local policy="$1" keyword="$2"
   printf 'PubkeyAuthentication yes\n'
-  printf 'PasswordAuthentication no\n'
-  printf '%s no\n' "${keyword}"
-  printf 'PermitEmptyPasswords no\n'
-  printf 'AuthenticationMethods publickey\n'
+  if [[ "${policy}" == "key-only" ]]; then
+    printf 'PasswordAuthentication no\n'
+    printf '%s no\n' "${keyword}"
+    printf 'PermitEmptyPasswords no\n'
+    printf 'AuthenticationMethods publickey\n'
+  else
+    printf 'PasswordAuthentication yes\n'
+    printf '%s yes\n' "${keyword}"
+    printf 'PermitEmptyPasswords no\n'
+    printf 'AuthenticationMethods any\n'
+  fi
 }
 
 main_config_target() {
@@ -271,13 +297,14 @@ write_atomic() {
 }
 
 validate_managed_block() {
-  if ! awk -v begin="${BLOCK_BEGIN}" -v end="${BLOCK_END}" '
-    $0 == begin {
+  if ! awk -v begin="${BLOCK_BEGIN}" -v end="${BLOCK_END}" \
+    -v old_begin="${LEGACY_BLOCK_BEGIN}" -v old_end="${LEGACY_BLOCK_END}" '
+    $0 == begin || $0 == old_begin {
       if (inside) bad = 1
       inside = 1
       next
     }
-    $0 == end {
+    $0 == end || $0 == old_end {
       if (!inside) bad = 1
       inside = 0
       next
@@ -291,25 +318,26 @@ validate_managed_block() {
 }
 
 has_managed_block() {
-  grep -qF -- "${BLOCK_BEGIN}" "${SSHD_CONFIG}" 2>/dev/null
+  grep -qF -e "${BLOCK_BEGIN}" -e "${LEGACY_BLOCK_BEGIN}" -- "${SSHD_CONFIG}" 2>/dev/null
 }
 
 strip_managed_block() {
   local dest="$1"
-  awk -v begin="${BLOCK_BEGIN}" -v end="${BLOCK_END}" '
-    $0 == begin { skip = 1; next }
-    $0 == end { skip = 0; next }
+  awk -v begin="${BLOCK_BEGIN}" -v end="${BLOCK_END}" \
+    -v old_begin="${LEGACY_BLOCK_BEGIN}" -v old_end="${LEGACY_BLOCK_END}" '
+    $0 == begin || $0 == old_begin { skip = 1; next }
+    $0 == end || $0 == old_end { skip = 0; next }
     !skip { print }
   ' "${SSHD_CONFIG}" > "${dest}"
 }
 
 build_main_with_block() {
-  local keyword="$1" dest="$2"
+  local policy="$1" keyword="$2" dest="$3"
   local stripped="${SSH_TMP_DIR}/sshd_config.stripped"
   strip_managed_block "${stripped}"
   {
     printf '%s\n' "${BLOCK_BEGIN}"
-    config_body "${keyword}"
+    config_body "${policy}" "${keyword}"
     printf '%s\n' "${BLOCK_END}"
     cat "${stripped}"
   } > "${dest}"
@@ -329,9 +357,9 @@ restore_config_files() {
   local backup_dir="$1" had_dropin="$2" dropin_changed="$3" main_changed="$4"
   if [[ "${dropin_changed}" == "1" ]]; then
     if [[ "${had_dropin}" == "1" ]]; then
-      cp -p "${backup_dir}/dropin.orig" "${KEY_ONLY_DROPIN}"
+      cp -p "${backup_dir}/dropin.orig" "${AUTH_DROPIN}"
     else
-      rm -f -- "${KEY_ONLY_DROPIN}"
+      rm -f -- "${AUTH_DROPIN}"
     fi
   fi
   if [[ "${main_changed}" == "1" ]]; then
@@ -398,13 +426,21 @@ reload_sshd() {
   return 0
 }
 
-enable_key_only() {
-  local explicit_user="${1:-}"
+apply_auth_policy() {
+  local policy="$1"
+  local explicit_user="${2:-}"
   local user current_output strict_modes authorized_keys keyword
   local tmp had_dropin=0 dropin_changed=0 main_changed=0
   local global_output user_output method=""
+  local verifier="config_is_key_only"
+  local label="仅密钥登录"
 
-  require_root "key-only"
+  if [[ "${policy}" == "password" ]]; then
+    verifier="config_allows_password"
+    label="密码登录"
+  fi
+
+  require_root "${policy}"
   require_sshd
 
   user="$(resolve_user "${explicit_user}")" || exit 1
@@ -413,22 +449,23 @@ enable_key_only() {
     die "无法读取 sshd 当前生效配置，请先确认 sshd 能正常启动（可运行 sudo sshd -t 查看原因）。未做任何修改。"
   fi
 
-  strict_modes="$(config_value "${current_output}" strictmodes)"
-  [[ -n "${strict_modes}" ]] || strict_modes="yes"
-
-  authorized_keys="$(authorized_keys_path "${user}")" || exit 1
-  check_authorized_keys "${user}" "${authorized_keys}" "${strict_modes}"
+  if [[ "${policy}" == "key-only" ]]; then
+    strict_modes="$(config_value "${current_output}" strictmodes)"
+    [[ -n "${strict_modes}" ]] || strict_modes="yes"
+    authorized_keys="$(authorized_keys_path "${user}")" || exit 1
+    check_authorized_keys "${user}" "${authorized_keys}" "${strict_modes}"
+  fi
 
   keyword="$(detect_kbd_keyword "${current_output}")"
 
   SSH_TMP_DIR="$(mktemp -d)" || die "无法创建临时目录。"
   tmp="${SSH_TMP_DIR}"
   cp -p "${SSHD_CONFIG}" "${tmp}/sshd_config.orig" || die "无法备份 sshd 配置。"
-  if [[ -e "${KEY_ONLY_DROPIN}" ]]; then
-    if ! grep -qF -- "${DROPIN_MARKER}" "${KEY_ONLY_DROPIN}" 2>/dev/null; then
-      die "已存在非 kp 管理的文件：${KEY_ONLY_DROPIN}。未做任何修改。"
+  if [[ -e "${AUTH_DROPIN}" ]]; then
+    if ! is_managed_dropin "${AUTH_DROPIN}"; then
+      die "已存在非 kp 管理的文件：${AUTH_DROPIN}。未做任何修改。"
     fi
-    cp -p "${KEY_ONLY_DROPIN}" "${tmp}/dropin.orig" || die "无法备份已有 drop-in。"
+    cp -p "${AUTH_DROPIN}" "${tmp}/dropin.orig" || die "无法备份已有 drop-in。"
     had_dropin=1
   fi
   validate_managed_block
@@ -436,38 +473,38 @@ enable_key_only() {
   # First try the dedicated drop-in (the normal Debian/Ubuntu layout).
   {
     printf '%s\n' "${DROPIN_MARKER}"
-    config_body "${keyword}"
+    config_body "${policy}" "${keyword}"
   } > "${tmp}/dropin.new"
   if ! install -d -m 0755 "${SSHD_CONFIG_DIR}"; then
     die "无法创建 ${SSHD_CONFIG_DIR}，未做任何修改。"
   fi
-  if ! write_atomic "${KEY_ONLY_DROPIN}" 0644 "${tmp}/dropin.new"; then
-    die "无法写入 ${KEY_ONLY_DROPIN}，未做任何修改。"
+  if ! write_atomic "${AUTH_DROPIN}" 0644 "${tmp}/dropin.new"; then
+    die "无法写入 ${AUTH_DROPIN}，未做任何修改。"
   fi
   dropin_changed=1
 
   if ! test_sshd_config; then
     restore_config_files "${tmp}" "${had_dropin}" "${dropin_changed}" 0
     dropin_changed=0
-    die "sshd 配置校验失败，已回滚。未启用仅密钥登录。"
+    die "sshd 配置校验失败，已回滚。未启用${label}。"
   fi
 
   if ! global_output="$(read_effective_config)"; then
     restore_config_files "${tmp}" "${had_dropin}" "${dropin_changed}" 0
     dropin_changed=0
-    die "写入后无法读取 sshd 生效配置，已回滚。未启用仅密钥登录。"
+    die "写入后无法读取 sshd 生效配置，已回滚。未启用${label}。"
   fi
 
-  if config_is_key_only "${global_output}"; then
+  if "${verifier}" "${global_output}"; then
     if ! user_output="$(read_effective_config "${user}")"; then
       restore_config_files "${tmp}" "${had_dropin}" "${dropin_changed}" 0
       dropin_changed=0
-      die "无法读取用户 ${user} 的 sshd 生效配置，已回滚。未启用仅密钥登录。"
+      die "无法读取用户 ${user} 的 sshd 生效配置，已回滚。未启用${label}。"
     fi
-    if ! config_is_key_only "${user_output}"; then
+    if ! "${verifier}" "${user_output}"; then
       restore_config_files "${tmp}" "${had_dropin}" "${dropin_changed}" 0
       dropin_changed=0
-      die "用户 ${user} 的 sshd 生效配置仍允许其他认证方式（可能被 Match 规则覆盖），已回滚。未启用仅密钥登录。"
+      die "用户 ${user} 的 sshd 生效配置未达到目标状态（可能被 Match 规则覆盖），已回滚。未启用${label}。"
     fi
     method="dropin"
   else
@@ -480,7 +517,7 @@ enable_key_only() {
     main_target="$(main_config_target)"
     main_mode="$(file_mode "${SSHD_CONFIG}")"
     [[ -n "${main_mode}" ]] || main_mode="0644"
-    build_main_with_block "${keyword}" "${tmp}/main.new"
+    build_main_with_block "${policy}" "${keyword}" "${tmp}/main.new"
     if ! write_atomic "${main_target}" "${main_mode}" "${tmp}/main.new"; then
       die "无法写入 ${SSHD_CONFIG}，未做任何修改。"
     fi
@@ -489,17 +526,17 @@ enable_key_only() {
     if ! test_sshd_config; then
       restore_config_files "${tmp}" "${had_dropin}" 0 "${main_changed}"
       main_changed=0
-      die "sshd 配置校验失败，已回滚。未启用仅密钥登录。"
+      die "sshd 配置校验失败，已回滚。未启用${label}。"
     fi
-    if ! global_output="$(read_effective_config)" || ! config_is_key_only "${global_output}"; then
+    if ! global_output="$(read_effective_config)" || ! "${verifier}" "${global_output}"; then
       restore_config_files "${tmp}" "${had_dropin}" 0 "${main_changed}"
       main_changed=0
-      die "sshd 没有采用仅密钥配置（请检查 sshd_config 中覆盖它的设置），已回滚。未启用仅密钥登录。"
+      die "sshd 没有采用目标 SSH 认证配置（请检查 sshd_config 中覆盖它的设置），已回滚。未启用${label}。"
     fi
-    if ! user_output="$(read_effective_config "${user}")" || ! config_is_key_only "${user_output}"; then
+    if ! user_output="$(read_effective_config "${user}")" || ! "${verifier}" "${user_output}"; then
       restore_config_files "${tmp}" "${had_dropin}" 0 "${main_changed}"
       main_changed=0
-      die "用户 ${user} 的 sshd 配置被 Match 规则覆盖，已回滚。未启用仅密钥登录。"
+      die "用户 ${user} 的 sshd 配置被 Match 规则覆盖，已回滚。未启用${label}。"
     fi
     method="main"
   fi
@@ -511,21 +548,31 @@ enable_key_only() {
     die "SSH 服务重新加载失败，已回滚本次配置。可运行 sudo sshd -t 检查并手动重载 sshd。"
   fi
 
-  info "已启用 SSH 仅密钥登录。"
-  info "  验证用户：${user}"
-  info "  公钥文件：${authorized_keys}"
+  if [[ "${policy}" == "key-only" ]]; then
+    info "已启用 SSH 仅密钥登录。"
+    info "  验证用户：${user}"
+    info "  公钥文件：${authorized_keys}"
+  else
+    info "已开启 SSH 密码登录（同时保留公钥登录）。"
+  fi
   if [[ "${method}" == "dropin" ]]; then
-    info "  配置文件：${KEY_ONLY_DROPIN}"
+    info "  配置文件：${AUTH_DROPIN}"
   else
     info "  配置文件：${SSHD_CONFIG}（kp 托管块）"
   fi
-  info "  已关闭：PasswordAuthentication、KbdInteractiveAuthentication、PermitEmptyPasswords"
-  info "  仅允许：publickey（PubkeyAuthentication yes）"
-  info "当前已建立的 SSH 会话不会被断开；请保留当前会话，另开一个窗口确认公钥登录可用。"
-  info "取消：sudo kp ssh cancel（或 sudo kp ssh revert）"
+  if [[ "${policy}" == "key-only" ]]; then
+    info "  已关闭：PasswordAuthentication、KbdInteractiveAuthentication、PermitEmptyPasswords"
+    info "  仅允许：publickey（PubkeyAuthentication yes）"
+    info "当前已建立的 SSH 会话不会被断开；请保留当前会话，另开一个窗口确认公钥登录可用。"
+    info "取消：sudo kp ssh cancel（或 sudo kp ssh revert）"
+  else
+    info "  已开启：PasswordAuthentication yes、KbdInteractiveAuthentication yes"
+    info "  同时保留 PubkeyAuthentication yes，仍禁止空密码（PermitEmptyPasswords no）"
+    info "  请另开一个窗口确认密码登录可用；不再需要时执行 sudo kp ssh cancel 恢复原配置。"
+  fi
 }
 
-revert_key_only() {
+revert_auth_config() {
   local tmp main_target main_mode
   local dropin_changed=0 main_changed=0
 
@@ -537,12 +584,12 @@ revert_key_only() {
   cp -p "${SSHD_CONFIG}" "${tmp}/sshd_config.orig" || die "无法备份 sshd 配置。"
   validate_managed_block
 
-  if [[ -e "${KEY_ONLY_DROPIN}" ]]; then
-    if grep -qF -- "${DROPIN_MARKER}" "${KEY_ONLY_DROPIN}" 2>/dev/null; then
-      cp -p "${KEY_ONLY_DROPIN}" "${tmp}/dropin.orig" || die "无法备份 drop-in。"
+  if [[ -e "${AUTH_DROPIN}" ]]; then
+    if is_managed_dropin "${AUTH_DROPIN}"; then
+      cp -p "${AUTH_DROPIN}" "${tmp}/dropin.orig" || die "无法备份 drop-in。"
       dropin_changed=1
     else
-      warn "忽略非 kp 管理的文件：${KEY_ONLY_DROPIN}"
+      warn "忽略非 kp 管理的文件：${AUTH_DROPIN}"
     fi
   fi
   if has_managed_block; then
@@ -550,7 +597,7 @@ revert_key_only() {
   fi
 
   if [[ "${dropin_changed}" == "0" && "${main_changed}" == "0" ]]; then
-    info "未发现 kp 写入的 SSH 仅密钥配置，无需撤销。"
+    info "未发现 kp 写入的 SSH 认证配置，无需撤销。"
     return 0
   fi
 
@@ -571,9 +618,9 @@ revert_key_only() {
     fi
   fi
   if [[ "${dropin_changed}" == "1" ]]; then
-    if ! rm -f -- "${KEY_ONLY_DROPIN}"; then
+    if ! rm -f -- "${AUTH_DROPIN}"; then
       restore_config_files "${tmp}" 1 0 "${main_changed}"
-      die "无法删除 ${KEY_ONLY_DROPIN}，已回滚。"
+      die "无法删除 ${AUTH_DROPIN}，已回滚。"
     fi
   fi
 
@@ -586,7 +633,7 @@ revert_key_only() {
     die "SSH 服务重新加载失败，已回滚。"
   fi
 
-  info "已撤销 kp 写入的 SSH 仅密钥配置，并重新加载 sshd。"
+  info "已撤销 kp 写入的 SSH 认证配置，并重新加载 sshd。"
   info "提示：其它配置文件中的认证设置现在重新生效，请用 sudo kp ssh status 确认。"
 }
 
@@ -623,11 +670,11 @@ status_ssh() {
   printf '%-32s %s\n' 'StrictModes' "${strict:-unknown}"
 
   dropin_state="未写入"
-  if [[ -e "${KEY_ONLY_DROPIN}" ]]; then
-    if grep -qF -- "${DROPIN_MARKER}" "${KEY_ONLY_DROPIN}" 2>/dev/null; then
-      dropin_state="已写入 ${KEY_ONLY_DROPIN}"
+  if [[ -e "${AUTH_DROPIN}" ]]; then
+    if is_managed_dropin "${AUTH_DROPIN}"; then
+      dropin_state="已写入 ${AUTH_DROPIN}"
     else
-      dropin_state="存在非 kp 管理的文件 ${KEY_ONLY_DROPIN}"
+      dropin_state="存在非 kp 管理的文件 ${AUTH_DROPIN}"
     fi
   fi
   main_state="未写入"
@@ -639,8 +686,10 @@ status_ssh() {
 
   if config_is_key_only "${output}"; then
     info "结论：已关闭密码登录，仅允许公钥认证。"
+  elif config_allows_password "${output}"; then
+    info "结论：未关闭密码登录（密码登录已开启，公钥登录保留）。"
   else
-    info "结论：未关闭密码登录（仍允许密码或键盘交互登录）。"
+    info "结论：未关闭密码登录（当前认证配置未匹配 kp 预设）。"
   fi
 
   user="$(resolve_user "${explicit_user}")" || exit 1
@@ -670,7 +719,7 @@ main() {
   fi
 
   case "${action}" in
-    status|key-only|enable|revert|restore|cancel)
+    status|key-only|enable|password|revert|restore|cancel)
       while (($# > 0)); do
         case "$1" in
           --user)
@@ -704,8 +753,9 @@ main() {
 
   case "${action}" in
     status) status_ssh "${option_user}" ;;
-    key-only|enable) enable_key_only "${option_user}" ;;
-    revert|restore|cancel) revert_key_only ;;
+    key-only|enable) apply_auth_policy key-only "${option_user}" ;;
+    password) apply_auth_policy password "${option_user}" ;;
+    revert|restore|cancel) revert_auth_config ;;
   esac
 }
 
