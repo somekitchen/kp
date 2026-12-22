@@ -14,6 +14,7 @@ Debian/Ubuntu 上的代理栈部署工具。Nginx 协议通过 Nginx stream 按 
 - 安装前检查、配置校验、失败回滚和健康检查
 - 数字交互菜单与 Web 管理面板，均支持切换 XHTTP 上行模式
 - `kp ssh status|key-only|password|revert|cancel`：按需关闭或重新开启 SSH 密码登录
+- `kp update`：从最新 `main` 分支更新已安装的 kp 程序
 
 ## 支持环境
 
@@ -85,6 +86,7 @@ sudo kp ssh key-only
 sudo kp ssh password
 sudo kp ssh revert
 sudo kp ssh cancel
+sudo kp update
 kp bbr
 kp bbr status
 sudo kp bbr plan
@@ -98,7 +100,7 @@ sudo kp export --format list
 kp version
 ```
 
-`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单：安装、查看状态、BBR、导出、卸载、「切换 XHTTP 上行模式」，以及「SSH 登录认证」。
+`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单：安装、查看状态、BBR、导出、卸载、「切换 XHTTP 上行模式」、「SSH 登录认证」，以及「更新 kp」。
 
 快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export、`m`=menu。
 
@@ -107,6 +109,24 @@ kp version
 `export --format list` 和 `export --format uri` 直接输出节点 URI，每行一个 `vless://` 或 `anytls://` 地址，不包含表头或额外字段。`kp export` 始终把结果打印到标准输出，不写任何文件，也不会改动 `/root/proxy-stack-clients`；需要保存时自行重定向（如 `sudo kp export --format list > nodes.list`）。
 
 `kp bbr` 默认查看当前网络调优状态。`sudo kp bbr plan` 只检测 CPU、内存、默认出口网卡、BBR/fq 支持、Cloudflare 短时上下行带宽和目标 RTT，并预览推荐参数，不修改系统。`sudo kp bbr apply` 会根据带宽、RTT、机器资源和内存上限计算 TCP 缓冲，应用并持久化 BBR/fq、队列深度和连接参数；应用前后默认各执行 5 轮短时测速并取中位数，在备份目录生成 `benchmark.md` 性能对比报告；默认 10 轮测试约消耗 700 MB 流量。`sudo kp bbr rollback` 可恢复最近一次调优。`enable` 保留为 `apply` 的兼容别名。需要关闭自动性能对比时设置 `AUTO_BENCHMARK=0`，也可以通过 `BENCHMARK_ROUNDS`、`BENCHMARK_DOWN_BYTES` 和 `BENCHMARK_UP_BYTES` 调整轮次与流量。
+
+## 更新 kp
+
+```bash
+sudo kp update
+```
+
+`kp update` 下载 kp `main` 分支最新源码归档，使用归档内的安装器覆盖更新已安装的程序文件，并显示当前版本与目标版本。它不会修改代理节点、状态文件、证书、SSH 配置或任务数据。
+
+生产环境可以通过 `KP_UPDATE_URL` 固定 release 归档并用 `KP_ARCHIVE_SHA256` 校验摘要：
+
+```bash
+sudo KP_UPDATE_URL=https://github.com/somekitchen/kp/releases/download/v0.4.0/kp-v0.4.0.tar.gz \
+  KP_ARCHIVE_SHA256=<发布归档的 SHA-256> \
+  kp update
+```
+
+下载、解压或摘要校验失败时不会改动已安装的 kp。
 
 ## SSH 登录认证
 

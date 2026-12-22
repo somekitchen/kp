@@ -7,6 +7,7 @@ DEPLOY_SCRIPT="${KP_DEPLOY_SCRIPT:-${KL_DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-ngin
 UNINSTALL_SCRIPT="${KP_UNINSTALL_SCRIPT:-${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-nginx-xhttp-reality.sh}}"
 BBR_SCRIPT="${KP_BBR_SCRIPT:-${KL_BBR_SCRIPT:-${SCRIPT_DIR}/bbr-network-tune.sh}}"
 SSH_SCRIPT="${KP_SSH_SCRIPT:-${SCRIPT_DIR}/ssh-key-only.sh}"
+UPDATE_SCRIPT="${KP_UPDATE_SCRIPT:-${SCRIPT_DIR}/update-kp.sh}"
 LOCK_FILE="${KP_LOCK_FILE:-/run/kp-proxy-stack.lock}"
 LOCK_TIMEOUT="${KP_LOCK_TIMEOUT:-30}"
 STATE_FILE="${KP_STATE_FILE:-${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}}"
@@ -38,6 +39,7 @@ kp - 代理栈管理
   sudo kp ssh password
   sudo kp ssh revert
   sudo kp ssh cancel
+  sudo kp update
   kp bbr [plan|apply|status|rollback]
   kp bbr enable              enable 是 apply 的兼容别名
   sudo kp export --format FORMAT
@@ -71,6 +73,7 @@ kp - 代理栈管理
   sudo kp bbr rollback
   sudo kp export --format clash
   sudo kp ssh key-only
+  sudo kp update
 USAGE
 }
 
@@ -111,6 +114,17 @@ run_bbr_action() {
 run_ssh_action() {
   [[ -f "${SSH_SCRIPT}" ]] || die "找不到 SSH 配置脚本：${SSH_SCRIPT}"
   if bash "${SSH_SCRIPT}" "$@"; then
+    return 0
+  else
+    local rc=$?
+    echo "操作失败，退出码：${rc}" >&2
+    return "${rc}"
+  fi
+}
+
+run_update_action() {
+  [[ -f "${UPDATE_SCRIPT}" ]] || die "找不到更新脚本：${UPDATE_SCRIPT}"
+  if bash "${UPDATE_SCRIPT}" "$@"; then
     return 0
   else
     local rc=$?
@@ -456,9 +470,10 @@ interactive_menu() {
   5. 卸载节点
   6. 切换 XHTTP 上行模式
   7. SSH 登录认证
+  8. 更新 kp
   0. 退出
 MENU
-    read -r -p "请输入数字 [0-7]: " choice || return 0
+    read -r -p "请输入数字 [0-8]: " choice || return 0
     case "${choice}" in
       1) menu_install ;;
       2) menu_view ;;
@@ -467,6 +482,7 @@ MENU
       5) menu_uninstall ;;
       6) menu_mode ;;
       7) menu_ssh ;;
+      8) run_update_action || true; menu_pause ;;
       0) echo "已退出。" ; return 0 ;;
       *) echo "无效选项：${choice}" >&2 ;;
     esac
@@ -615,6 +631,11 @@ kp_main() {
   ssh)
     shift
     run_ssh_action "$@"
+    exit $?
+    ;;
+  update)
+    shift
+    run_update_action "$@"
     exit $?
     ;;
   export|e)

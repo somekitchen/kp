@@ -73,6 +73,7 @@ for file in \
   scripts/ssh-key-only.sh \
   scripts/uninstall-web-panel.sh \
   scripts/uninstall-nginx-xhttp-reality.sh \
+  scripts/update-kp.sh \
   web/app.js \
   web/index.html \
   web/server.py \
@@ -89,6 +90,7 @@ install -m 0755 "${SOURCE_DIR}/scripts/kp.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/ssh-key-only.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/uninstall-web-panel.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/uninstall-nginx-xhttp-reality.sh" "${INSTALL_DIR}/scripts/"
+install -m 0755 "${SOURCE_DIR}/scripts/update-kp.sh" "${INSTALL_DIR}/scripts/"
 install -m 0644 "${SOURCE_DIR}/scripts/lib/common.sh" "${INSTALL_DIR}/scripts/lib/"
 install -m 0644 "${SOURCE_DIR}/scripts/lib/static-site.sh" "${INSTALL_DIR}/scripts/lib/"
 install -m 0755 "${SOURCE_DIR}/web/server.py" "${INSTALL_DIR}/web/server.py"

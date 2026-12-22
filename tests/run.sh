@@ -172,6 +172,7 @@ SCRIPT
   [[ -x "${base}/lib/kp/scripts/uninstall-web-panel.sh" ]]
   [[ -x "${base}/lib/kp/scripts/bbr-network-tune.sh" ]]
   [[ -x "${base}/lib/kp/scripts/ssh-key-only.sh" ]]
+  [[ -x "${base}/lib/kp/scripts/update-kp.sh" ]]
   assert_eq "kp $(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")" "$("${base}/bin/kp" version)"
 
   printf '%s\n' 'installed-layout-password' >"${base}/panel-password"
@@ -650,6 +651,103 @@ test_ssh_key_only_fallback() {
   cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" \
     || fail "revert did not restore main sshd_config after main-block fallback"
   [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "revert left a drop-in behind"
+}
+
+test_kp_update_routing() {
+  local fake_update="${TMP_ROOT}/route-update.sh"
+  local args_file="${TMP_ROOT}/route-update-args"
+  cat >"${fake_update}" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${KP_ARGS_FILE}"
+SCRIPT
+  chmod 0755 "${fake_update}"
+
+  KP_ARGS_FILE="${args_file}" KP_UPDATE_SCRIPT="${fake_update}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" update --help
+  assert_eq '--help' "$(cat "${args_file}")"
+
+  bash "${ROOT_DIR}/scripts/kp.sh" help | grep -Fq 'sudo kp update' \
+    || fail "kp help does not mention kp update"
+  bash "${ROOT_DIR}/scripts/update-kp.sh" --help | grep -Fq 'sudo kp update' \
+    || fail "update-kp.sh --help does not show usage"
+}
+
+test_kp_update() {
+  local base="${TMP_ROOT}/kp-update"
+  local fake_bin="${base}/fake-bin"
+  local install_dir="${base}/lib/kp"
+  local bin_path="${base}/bin/kp"
+  local lock_file="${base}/kp.lock"
+  local archive="${base}/kp-new.tar.gz"
+  local stage="${base}/archive"
+  local output rc checksum
+
+  mkdir -p "${fake_bin}" "${base}/bin"
+  cat >"${fake_bin}/flock" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+  cat >"${fake_bin}/curl" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+while (($# > 0)); do
+  if [[ "$1" == "-o" ]]; then
+    shift
+    out="${1:-}"
+  fi
+  shift || true
+done
+[[ -n "${out}" ]] || exit 2
+if [[ "${FAKE_CURL_FAIL:-0}" == "1" ]]; then
+  echo "fake curl download failure" >&2
+  exit 22
+fi
+cp "${FAKE_CURL_ARCHIVE}" "${out}"
+SCRIPT
+  chmod 0755 "${fake_bin}/flock" "${fake_bin}/curl"
+
+  PATH="${fake_bin}:${PATH}" \
+    KP_ALLOW_NONROOT=1 \
+    KP_INSTALL_DIR="${install_dir}" \
+    KP_BIN="${bin_path}" \
+    KP_LOCK_FILE="${lock_file}" \
+    bash "${ROOT_DIR}/install.sh" >/dev/null
+  assert_eq "kp $(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")" "$(bash "${bin_path}" version)"
+
+  mkdir -p "${stage}/kp-upgrade-test"
+  cp -R "${ROOT_DIR}/scripts" "${ROOT_DIR}/web" "${stage}/kp-upgrade-test/"
+  cp "${ROOT_DIR}/install.sh" "${ROOT_DIR}/VERSION" "${stage}/kp-upgrade-test/"
+  printf '9.9.9\n' >"${stage}/kp-upgrade-test/VERSION"
+  tar -czf "${archive}" -C "${stage}" "kp-upgrade-test"
+  rm -rf "${stage}"
+  checksum="$(sha256sum "${archive}" | awk '{print $1}')"
+
+  output="$(PATH="${base}/bin:${fake_bin}:${PATH}" \
+    KP_ALLOW_NONROOT=1 \
+    KP_LOCK_FILE="${lock_file}" \
+    KP_UPDATE_URL="https://example.invalid/kp-main.tar.gz" \
+    KP_ARCHIVE_SHA256="${checksum}" \
+    FAKE_CURL_ARCHIVE="${archive}" \
+    bash "${bin_path}" update 2>&1)"
+  grep -Fq 'kp 已更新' <<<"${output}" || fail "kp update did not report success"
+  assert_eq 'kp 9.9.9' "$(bash "${bin_path}" version)"
+  [[ -x "${install_dir}/scripts/update-kp.sh" ]] || fail "update-kp.sh missing after update"
+
+  set +e
+  output="$(PATH="${base}/bin:${fake_bin}:${PATH}" \
+    KP_ALLOW_NONROOT=1 \
+    KP_LOCK_FILE="${lock_file}" \
+    KP_UPDATE_URL="https://example.invalid/kp-main.tar.gz" \
+    KP_ARCHIVE_SHA256="${checksum}" \
+    FAKE_CURL_ARCHIVE="${archive}" \
+    FAKE_CURL_FAIL=1 \
+    bash "${bin_path}" update 2>&1)"
+  rc=$?
+  set -e
+  [[ "${rc}" -ne 0 ]] || fail "kp update should fail when the archive cannot be downloaded"
+  grep -Fq '下载 kp 更新包失败' <<<"${output}" || fail "download failure was not reported"
+  assert_eq 'kp 9.9.9' "$(bash "${bin_path}" version)"
 }
 
 test_bbr_benchmark_helpers() {
@@ -1656,6 +1754,8 @@ run_test 'ssh key-only flow' test_ssh_key_only_flow
 run_test 'ssh password login command' test_ssh_password_login_command
 run_test 'ssh key-only guards' test_ssh_key_only_guards
 run_test 'ssh key-only main-config fallback' test_ssh_key_only_fallback
+run_test 'kp update routing' test_kp_update_routing
+run_test 'kp update' test_kp_update
 run_test 'BBR benchmark helpers' test_bbr_benchmark_helpers
 run_test 'legacy deploy BBR removed' test_legacy_deploy_bbr_removed
 run_test 'kp uninstall requires target' test_uninstall_requires_target
