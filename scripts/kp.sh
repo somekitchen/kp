@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_SCRIPT="${KP_DEPLOY_SCRIPT:-${KL_DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}}"
 UNINSTALL_SCRIPT="${KP_UNINSTALL_SCRIPT:-${KL_UNINSTALL_SCRIPT:-${SCRIPT_DIR}/uninstall-nginx-xhttp-reality.sh}}"
 BBR_SCRIPT="${KP_BBR_SCRIPT:-${KL_BBR_SCRIPT:-${SCRIPT_DIR}/bbr-network-tune.sh}}"
+SSH_SCRIPT="${KP_SSH_SCRIPT:-${SCRIPT_DIR}/ssh-key-only.sh}"
 LOCK_FILE="${KP_LOCK_FILE:-/run/kp-proxy-stack.lock}"
 LOCK_TIMEOUT="${KP_LOCK_TIMEOUT:-30}"
 STATE_FILE="${KP_STATE_FILE:-${KL_STATE_FILE:-/etc/nginx-proxy-stack/state.json}}"
@@ -32,6 +33,9 @@ kp - 代理栈管理
   sudo kp nodes
   sudo kp nodes --show-secrets
   sudo kp doctor
+  sudo kp ssh status
+  sudo kp ssh key-only [--user USER]
+  sudo kp ssh revert
   kp bbr [plan|apply|status|rollback]
   kp bbr enable              enable 是 apply 的兼容别名
   sudo kp export --format FORMAT
@@ -44,6 +48,7 @@ kp - 代理栈管理
   MODE:   packet-up / stream-up / auto（仅 xhttp 和 xhttp-reality 支持）
   FORMAT: clash / surge / uri / json / list
   kp install/uninstall 必须指定 TARGET；kp bbr 默认查看状态，apply/plan/rollback 需要 sudo
+  kp ssh 默认查看状态；key-only 关闭密码登录仅允许公钥，revert 撤销 kp 的配置
 
 别名：
   i=install  u=uninstall  s=status
@@ -63,6 +68,7 @@ kp - 代理栈管理
   sudo kp bbr apply
   sudo kp bbr rollback
   sudo kp export --format clash
+  sudo kp ssh key-only
 USAGE
 }
 
@@ -98,6 +104,17 @@ run_bbr_action() {
     esac
     exec bash "${BBR_SCRIPT}" "${args[@]}"
   )
+}
+
+run_ssh_action() {
+  [[ -f "${SSH_SCRIPT}" ]] || die "找不到 SSH 配置脚本：${SSH_SCRIPT}"
+  if bash "${SSH_SCRIPT}" "$@"; then
+    return 0
+  else
+    local rc=$?
+    echo "操作失败，退出码：${rc}" >&2
+    return "${rc}"
+  fi
 }
 
 menu_pause() {
@@ -223,6 +240,38 @@ MENU
       2) run_bbr_action plan || true; menu_pause ;;
       3) run_bbr_action apply || true; menu_pause ;;
       4) run_bbr_action rollback || true; menu_pause ;;
+      0) return 0 ;;
+      *) echo "无效选项：${choice}" >&2 ;;
+    esac
+  done
+}
+
+menu_ssh() {
+  local choice confirm
+  while true; do
+    cat <<'MENU'
+
+========== SSH 仅密钥登录 ==========
+  1. 查看 SSH 登录状态
+  2. 关闭密码登录，仅允许密钥
+  3. 撤销 kp 的仅密钥配置
+  0. 返回主菜单
+MENU
+    read -r -p "请选择 [0-3]: " choice || return 0
+    case "${choice}" in
+      1) run_ssh_action status || true; menu_pause ;;
+      2)
+        echo "将关闭 SSH 密码登录和键盘交互认证，仅允许公钥登录。"
+        echo "请确认当前账号已部署可用的 SSH 公钥，并保留一个已登录的 SSH 会话。"
+        read -r -p "输入 yes 确认执行：" confirm || return 0
+        if [[ "${confirm}" == "yes" ]]; then
+          run_ssh_action key-only || true
+        else
+          echo "已取消。"
+        fi
+        menu_pause
+        ;;
+      3) run_ssh_action revert || true; menu_pause ;;
       0) return 0 ;;
       *) echo "无效选项：${choice}" >&2 ;;
     esac
@@ -393,9 +442,10 @@ interactive_menu() {
   4. 导出客户端配置
   5. 卸载节点
   6. 切换 XHTTP 上行模式
+  7. SSH 仅密钥登录
   0. 退出
 MENU
-    read -r -p "请输入数字 [0-6]: " choice || return 0
+    read -r -p "请输入数字 [0-7]: " choice || return 0
     case "${choice}" in
       1) menu_install ;;
       2) menu_view ;;
@@ -403,6 +453,7 @@ MENU
       4) menu_export ;;
       5) menu_uninstall ;;
       6) menu_mode ;;
+      7) menu_ssh ;;
       0) echo "已退出。" ; return 0 ;;
       *) echo "无效选项：${choice}" >&2 ;;
     esac
@@ -546,6 +597,11 @@ kp_main() {
   bbr|b)
     shift
     run_bbr_action "$@"
+    exit $?
+    ;;
+  ssh)
+    shift
+    run_ssh_action "$@"
     exit $?
     ;;
   export|e)

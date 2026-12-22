@@ -11,6 +11,8 @@ All notable changes to this project are documented in this file.
 - Snell 独立监听 TCP/UDP 端口（默认 6160），不占用 Nginx 443；生成 systemd 服务、随机 PSK、Surge 客户端文件和 JSON/Surge 导出内容。
 - 增加 Snell 的 `status`、`nodes`、`doctor`、备份回滚、`kp uninstall snell` 与 `--purge-snell` 支持。
 - `all` 不自动包含 Snell，避免现有部署意外开放新端口；Snell 必须显式安装。
+- 新增 `kp ssh status|key-only|revert`：关闭 SSH 密码和键盘交互登录，仅允许公钥认证；启用前校验 `authorized_keys` 与 `StrictModes` 权限，`sshd -t`/`sshd -T` 校验失败或重载失败时自动回滚。交互菜单新增「SSH 仅密钥登录」入口。
+- 本地安装器开始安装 `scripts/ssh-key-only.sh`。
 
 ### Fixed
 

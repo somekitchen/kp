@@ -49,6 +49,90 @@ run_test() {
   fi
 }
 
+write_fake_sshd() {
+  local path="$1"
+  cat >"${path}" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+mode=""
+ssh_user=""
+args=("$@")
+i=0
+while (( i < ${#args[@]} )); do
+  case "${args[$i]}" in
+    -t) mode="test" ;;
+    -T) mode="show" ;;
+    -C)
+      i=$((i + 1))
+      spec="${args[$i]}"
+      ssh_user="${spec#user=}"
+      ssh_user="${ssh_user%%,*}"
+      ;;
+  esac
+  i=$((i + 1))
+done
+[[ -n "${mode}" ]] || { echo "unexpected sshd args: $*" >&2; exit 2; }
+if [[ "${mode}" == "test" ]]; then
+  [[ ! -f "${FAKE_SSHD_BROKEN:-}" ]] || { echo "fake sshd: bad config" >&2; exit 1; }
+  exit 0
+fi
+pw="yes"
+pk="yes"
+kb="yes"
+ep="no"
+am="any"
+apply() {
+  local file="$1"
+  [[ -f "${file}" ]] || return 0
+  if grep -Eiq '^[[:space:]]*PasswordAuthentication[[:space:]]+no[[:space:]]*$' "${file}"; then pw="no"; fi
+  if grep -Eiq '^[[:space:]]*PasswordAuthentication[[:space:]]+yes[[:space:]]*$' "${file}"; then pw="yes"; fi
+  if grep -Eiq '^[[:space:]]*PubkeyAuthentication[[:space:]]+yes[[:space:]]*$' "${file}"; then pk="yes"; fi
+  if grep -Eiq '^[[:space:]]*KbdInteractiveAuthentication[[:space:]]+no[[:space:]]*$' "${file}"; then kb="no"; fi
+  if grep -Eiq '^[[:space:]]*ChallengeResponseAuthentication[[:space:]]+no[[:space:]]*$' "${file}"; then kb="no"; fi
+  if grep -Eiq '^[[:space:]]*PermitEmptyPasswords[[:space:]]+no[[:space:]]*$' "${file}"; then ep="no"; fi
+  if grep -Eiq '^[[:space:]]*AuthenticationMethods[[:space:]]+publickey[[:space:]]*$' "${file}"; then am="publickey"; fi
+  return 0
+}
+if [[ "${FAKE_SSHD_INCLUDE_DROPIN:-1}" == "1" ]]; then
+  apply "${FAKE_SSHD_DROPIN}"
+fi
+apply "${FAKE_SSHD_CONFIG}"
+if [[ -n "${ssh_user}" && "${FAKE_SSHD_PASSWORD_USER:-}" == "${ssh_user}" ]]; then
+  pw="yes"
+  kb="yes"
+  am="any"
+fi
+printf 'passwordauthentication %s\n' "${pw}"
+printf 'pubkeyauthentication %s\n' "${pk}"
+printf 'kbdinteractiveauthentication %s\n' "${kb}"
+printf 'permitemptypasswords %s\n' "${ep}"
+printf 'authenticationmethods %s\n' "${am}"
+printf 'strictmodes yes\n'
+SCRIPT
+  chmod 0755 "${path}"
+}
+
+prepare_ssh_test_env() {
+  local base="$1" current_user
+  mkdir -p "${base}/bin" "${base}/etc/sshd_config.d" "${base}/ssh"
+  ssh-keygen -q -t ed25519 -N "" -f "${base}/id"
+  cp "${base}/id.pub" "${base}/ssh/authorized_keys"
+  chmod 600 "${base}/ssh/authorized_keys"
+  printf 'Include %s/etc/sshd_config.d/*.conf\n#PasswordAuthentication yes\n' "${base}" \
+    >"${base}/etc/sshd_config"
+  write_fake_sshd "${base}/bin/sshd"
+  current_user="$(id -un)"
+  export FAKE_SSHD_CONFIG="${base}/etc/sshd_config"
+  export FAKE_SSHD_DROPIN="${base}/etc/sshd_config.d/00-kp-key-only.conf"
+  export KP_ALLOW_NONROOT=1
+  export KP_SSHD_BIN="${base}/bin/sshd"
+  export KP_SSHD_CONFIG="${base}/etc/sshd_config"
+  export KP_SSH_AUTHORIZED_KEYS="${base}/ssh/authorized_keys"
+  export KP_SSH_USER="${current_user}"
+  export KP_SSH_RELOAD_CMD="echo reload >> '${base}/reload.log'"
+  export EXPECTED_SSH_USER="${current_user}"
+}
+
 test_shell_syntax() {
   local file
   for file in "${ROOT_DIR}"/install.sh "${ROOT_DIR}"/scripts/*.sh "${ROOT_DIR}"/scripts/lib/*.sh; do
@@ -87,6 +171,7 @@ SCRIPT
   [[ -x "${base}/lib/kp/scripts/install-web-panel.sh" ]]
   [[ -x "${base}/lib/kp/scripts/uninstall-web-panel.sh" ]]
   [[ -x "${base}/lib/kp/scripts/bbr-network-tune.sh" ]]
+  [[ -x "${base}/lib/kp/scripts/ssh-key-only.sh" ]]
   assert_eq "kp $(tr -d '[:space:]' <"${ROOT_DIR}/VERSION")" "$("${base}/bin/kp" version)"
 
   printf '%s\n' 'installed-layout-password' >"${base}/panel-password"
@@ -359,6 +444,148 @@ SCRIPT
   KP_ARGS_FILE="${args_file}" KP_BBR_SCRIPT="${fake_bbr}" \
     bash "${ROOT_DIR}/scripts/kp.sh" b custom-param
   assert_eq 'custom-param' "$(cat "${args_file}")"
+}
+
+test_ssh_target_routing() {
+  local fake_ssh="${TMP_ROOT}/route-ssh.sh"
+  local args_file="${TMP_ROOT}/route-ssh-args"
+  cat >"${fake_ssh}" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${KP_ARGS_FILE}"
+SCRIPT
+  chmod 0755 "${fake_ssh}"
+
+  KP_ARGS_FILE="${args_file}" KP_SSH_SCRIPT="${fake_ssh}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" ssh status --user alice
+  assert_eq 'status' "$(sed -n '1p' "${args_file}")"
+  assert_eq '--user' "$(sed -n '2p' "${args_file}")"
+  assert_eq 'alice' "$(sed -n '3p' "${args_file}")"
+
+  KP_ARGS_FILE="${args_file}" KP_SSH_SCRIPT="${fake_ssh}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" ssh key-only
+  assert_eq 'key-only' "$(cat "${args_file}")"
+
+  bash "${ROOT_DIR}/scripts/kp.sh" help | grep -Fq 'kp ssh key-only' \
+    || fail "kp help does not mention kp ssh key-only"
+}
+
+test_ssh_key_only_flow() {
+  local base="${TMP_ROOT}/ssh-key-only-flow"
+  local output
+  prepare_ssh_test_env "${base}"
+  cp "${base}/etc/sshd_config" "${base}/sshd_config.orig"
+
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '结论：未关闭密码登录' <<<"${output}" || fail "fresh status should not report key-only"
+  grep -Eq '^PasswordAuthentication[[:space:]]+yes$' <<<"${output}" || fail "fresh status should show password auth enabled"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only --user "${EXPECTED_SSH_USER}" >/dev/null
+  [[ -f "${FAKE_SSHD_DROPIN}" ]] || fail "key-only drop-in was not written"
+  assert_file_contains "${FAKE_SSHD_DROPIN}" 'PasswordAuthentication no'
+  assert_file_contains "${FAKE_SSHD_DROPIN}" 'KbdInteractiveAuthentication no'
+  assert_file_contains "${FAKE_SSHD_DROPIN}" 'AuthenticationMethods publickey'
+  assert_file_contains "${base}/reload.log" 'reload'
+
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '结论：已关闭密码登录，仅允许公钥认证。' <<<"${output}" || fail "status should report key-only after enable"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only >/dev/null
+  [[ "$(grep -cF '# kp-ssh-key-only: managed by kp' "${FAKE_SSHD_DROPIN}")" -eq 1 ]] \
+    || fail "repeated enable duplicated the drop-in marker"
+  assert_eq '2' "$(wc -l <"${base}/reload.log" | tr -d ' ')"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" revert >/dev/null
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "revert did not remove the drop-in"
+  cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" \
+    || fail "drop-in flow unexpectedly changed main sshd_config"
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '结论：未关闭密码登录' <<<"${output}" || fail "status should report password login allowed after revert"
+}
+
+test_ssh_key_only_guards() {
+  local base="${TMP_ROOT}/ssh-key-only-guards"
+  local output rc current_user
+  prepare_ssh_test_env "${base}"
+  current_user="${EXPECTED_SSH_USER}"
+  cp "${base}/etc/sshd_config" "${base}/sshd_config.orig"
+
+  export KP_SSH_AUTHORIZED_KEYS="${base}/does-not-exist"
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only 2>&1)"
+  rc=$?
+  set -e
+  [[ "${rc}" -ne 0 ]] || fail "key-only should refuse when authorized_keys is missing"
+  grep -Fq '未做任何修改' <<<"${output}" || fail "missing-key error should promise no changes"
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "drop-in was written without an authorized key"
+  cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" || fail "main config changed without an authorized key"
+
+  export KP_SSH_AUTHORIZED_KEYS="${base}/insecure-keys"
+  cp "${base}/id.pub" "${base}/insecure-keys"
+  chmod 666 "${base}/insecure-keys"
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only 2>&1)"
+  rc=$?
+  set -e
+  [[ "${rc}" -ne 0 ]] || fail "key-only should refuse group/world-writable authorized_keys"
+  grep -Fq '同组或其他用户可写' <<<"${output}" || fail "permission error is not explicit"
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "drop-in was written with insecure authorized_keys permissions"
+
+  export KP_SSH_AUTHORIZED_KEYS="${base}/ssh/authorized_keys"
+  export FAKE_SSHD_PASSWORD_USER="${current_user}"
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only 2>&1)"
+  rc=$?
+  set -e
+  [[ "${rc}" -ne 0 ]] || fail "key-only should refuse when a Match rule still allows passwords"
+  grep -Fq 'Match 规则覆盖' <<<"${output}" || fail "Match override error is not explicit"
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "drop-in was not rolled back after Match override failure"
+  cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" || fail "main config changed after Match override failure"
+  unset FAKE_SSHD_PASSWORD_USER
+
+  touch "${base}/broken"
+  export FAKE_SSHD_BROKEN="${base}/broken"
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only 2>&1)"
+  rc=$?
+  set -e
+  [[ "${rc}" -ne 0 ]] || fail "key-only should fail when sshd -t rejects the config"
+  grep -Fq '已回滚' <<<"${output}" || fail "syntax failure should report rollback"
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "drop-in was not rolled back after sshd -t failure"
+  cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" || fail "main config changed after sshd -t failure"
+  unset FAKE_SSHD_BROKEN
+  rm -f "${base}/broken"
+
+  export KP_SSH_RELOAD_CMD="false"
+  set +e
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only 2>&1)"
+  rc=$?
+  set -e
+  [[ "${rc}" -ne 0 ]] || fail "key-only should fail when sshd cannot be reloaded"
+  grep -Fq '重新加载失败' <<<"${output}" || fail "reload failure should be reported"
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "drop-in was not rolled back after reload failure"
+  cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" || fail "main config changed after reload failure"
+}
+
+test_ssh_key_only_fallback() {
+  local base="${TMP_ROOT}/ssh-key-only-fallback"
+  local output
+  prepare_ssh_test_env "${base}"
+  cp "${base}/etc/sshd_config" "${base}/sshd_config.orig"
+  export FAKE_SSHD_INCLUDE_DROPIN=0
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" key-only >/dev/null
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "drop-in should be removed when sshd does not include it"
+  assert_eq '# kp-ssh-key-only: begin' "$(sed -n '1p' "${base}/etc/sshd_config")"
+  assert_file_contains "${base}/etc/sshd_config" '# kp-ssh-key-only: end'
+  assert_file_contains "${base}/etc/sshd_config" 'AuthenticationMethods publickey'
+
+  output="$(bash "${ROOT_DIR}/scripts/ssh-key-only.sh" status)"
+  grep -Fq '结论：已关闭密码登录，仅允许公钥认证。' <<<"${output}" || fail "status should report key-only via the main config block"
+
+  bash "${ROOT_DIR}/scripts/ssh-key-only.sh" revert >/dev/null
+  cmp -s "${base}/sshd_config.orig" "${base}/etc/sshd_config" \
+    || fail "revert did not restore main sshd_config after main-block fallback"
+  [[ ! -e "${FAKE_SSHD_DROPIN}" ]] || fail "revert left a drop-in behind"
 }
 
 test_bbr_benchmark_helpers() {
@@ -1360,6 +1587,10 @@ run_test 'kp install target routing' test_install_target_routing
 run_test 'kp mode routing' test_kp_mode_routing
 run_test 'kp install rejects legacy mode' test_install_rejects_legacy_mode
 run_test 'kp bbr target routing' test_bbr_target_routing
+run_test 'kp ssh target routing' test_ssh_target_routing
+run_test 'ssh key-only flow' test_ssh_key_only_flow
+run_test 'ssh key-only guards' test_ssh_key_only_guards
+run_test 'ssh key-only main-config fallback' test_ssh_key_only_fallback
 run_test 'BBR benchmark helpers' test_bbr_benchmark_helpers
 run_test 'legacy deploy BBR removed' test_legacy_deploy_bbr_removed
 run_test 'kp uninstall requires target' test_uninstall_requires_target

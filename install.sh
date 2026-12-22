@@ -70,6 +70,7 @@ for file in \
   scripts/kp.sh \
   scripts/lib/common.sh \
   scripts/lib/static-site.sh \
+  scripts/ssh-key-only.sh \
   scripts/uninstall-web-panel.sh \
   scripts/uninstall-nginx-xhttp-reality.sh \
   web/app.js \
@@ -85,6 +86,7 @@ install -m 0755 "${SOURCE_DIR}/scripts/bbr-network-tune.sh" "${INSTALL_DIR}/scri
 install -m 0755 "${SOURCE_DIR}/scripts/deploy-nginx-proxy-stack.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/install-web-panel.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/kp.sh" "${INSTALL_DIR}/scripts/"
+install -m 0755 "${SOURCE_DIR}/scripts/ssh-key-only.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/uninstall-web-panel.sh" "${INSTALL_DIR}/scripts/"
 install -m 0755 "${SOURCE_DIR}/scripts/uninstall-nginx-xhttp-reality.sh" "${INSTALL_DIR}/scripts/"
 install -m 0644 "${SOURCE_DIR}/scripts/lib/common.sh" "${INSTALL_DIR}/scripts/lib/"

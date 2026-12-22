@@ -13,6 +13,7 @@ Debian/Ubuntu 上的代理栈部署工具。Nginx 协议通过 Nginx stream 按 
 - Clash / Surge / URI / JSON 客户端配置导出
 - 安装前检查、配置校验、失败回滚和健康检查
 - 数字交互菜单与 Web 管理面板，均支持切换 XHTTP 上行模式
+- `kp ssh status|key-only|revert`：按需关闭 SSH 密码登录，仅允许公钥认证
 
 ## 支持环境
 
@@ -79,6 +80,9 @@ sudo kp nodes
 sudo kp nodes --show-secrets
 sudo kp doctor
 sudo kp mode xhttp stream-up
+kp ssh status
+sudo kp ssh key-only
+sudo kp ssh revert
 kp bbr
 kp bbr status
 sudo kp bbr plan
@@ -92,7 +96,7 @@ sudo kp export --format list
 kp version
 ```
 
-`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单：安装、查看状态、BBR、导出、卸载，以及「切换 XHTTP 上行模式」。
+`sudo kp` 或 `sudo kp menu` 会打开数字交互菜单：安装、查看状态、BBR、导出、卸载、「切换 XHTTP 上行模式」，以及「SSH 仅密钥登录」。
 
 快捷别名：`i`=install、`u`=uninstall、`s`=status、`n`=nodes、`d`=doctor、`b`=bbr、`e`=export、`m`=menu。
 
@@ -101,6 +105,22 @@ kp version
 `export --format list` 和 `export --format uri` 直接输出节点 URI，每行一个 `vless://` 或 `anytls://` 地址，不包含表头或额外字段。`kp export` 始终把结果打印到标准输出，不写任何文件，也不会改动 `/root/proxy-stack-clients`；需要保存时自行重定向（如 `sudo kp export --format list > nodes.list`）。
 
 `kp bbr` 默认查看当前网络调优状态。`sudo kp bbr plan` 只检测 CPU、内存、默认出口网卡、BBR/fq 支持、Cloudflare 短时上下行带宽和目标 RTT，并预览推荐参数，不修改系统。`sudo kp bbr apply` 会根据带宽、RTT、机器资源和内存上限计算 TCP 缓冲，应用并持久化 BBR/fq、队列深度和连接参数；应用前后默认各执行 5 轮短时测速并取中位数，在备份目录生成 `benchmark.md` 性能对比报告；默认 10 轮测试约消耗 700 MB 流量。`sudo kp bbr rollback` 可恢复最近一次调优。`enable` 保留为 `apply` 的兼容别名。需要关闭自动性能对比时设置 `AUTO_BENCHMARK=0`，也可以通过 `BENCHMARK_ROUNDS`、`BENCHMARK_DOWN_BYTES` 和 `BENCHMARK_UP_BYTES` 调整轮次与流量。
+
+## SSH 仅密钥登录
+
+默认不改动 sshd。需要关闭 SSH 密码登录时显式执行：
+
+```bash
+sudo kp ssh status
+sudo kp ssh key-only
+sudo kp ssh revert
+```
+
+`key-only` 会先确认执行 `sudo` 的用户（可用 `--user NAME` 指定）在 `~/.ssh/authorized_keys` 中至少有一个有效公钥，并检查文件与目录权限是否符合 sshd `StrictModes`；没有可用公钥或权限不安全时直接拒绝，不修改任何配置。检查通过后写入 `/etc/ssh/sshd_config.d/00-kp-key-only.conf`，设置 `PubkeyAuthentication yes`、`PasswordAuthentication no`、`KbdInteractiveAuthentication no`、`PermitEmptyPasswords no`、`AuthenticationMethods publickey`，再用 `sshd -t` 和 `sshd -T` 校验语法与生效值后重载 sshd。若 sshd 没有 Include 该目录，则在 `/etc/ssh/sshd_config` 顶部写入带 `# kp-ssh-key-only` 标记的托管块。校验或重载失败会自动回滚。
+
+`kp ssh status` 显示 sshd 生效的认证配置、kp 是否写入配置以及当前登录用户可用的公钥数量。`kp ssh revert` 只移除 kp 写入的 drop-in 或托管块并重载 sshd，之后其它配置文件中的原有设置重新生效；如果原配置本来就关闭了密码登录，撤销后仍保持关闭。
+
+启用前请保留一个已登录的 SSH 会话，并另开一个终端确认公钥登录可用。如果不慎被锁在服务器外，可通过云厂商控制台删除 kp 的 drop-in 或托管块后重启 sshd。
 
 ## XHTTP 上行模式
 
@@ -276,6 +296,7 @@ sudo kp uninstall snell --yes
 - BBR 调优配置：`/etc/sysctl.d/99-zz-bbrv3-optimized.conf`
 - BBR 调优备份：`/root/network-tuning-backups`
 - BBR 开机队列服务：`bbrv3-network-tune.service`
+- SSH 仅密钥配置：`/etc/ssh/sshd_config.d/00-kp-key-only.conf`（或 `/etc/ssh/sshd_config` 顶部 kp 托管块）
 
 状态文件和客户端配置包含敏感凭据，权限仅允许 root 读取。
 
