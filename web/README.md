@@ -36,6 +36,8 @@ sudo bash /usr/local/lib/kp/scripts/uninstall-web-panel.sh --yes --purge
 - 配置导出：节点列表（URI）、Clash/Mihomo、Surge、JSON 预览与下载。
 - 运行日志与系统设置：任务日志、健康检查、BBR 调优、卸载全部节点。
 
+当前 Web 面板尚未接入 Snell v5；Snell 的安装、状态查看和卸载请使用 `kp install snell`、`kp doctor`、`kp uninstall snell` 等 CLI 命令。面板中的 Surge/JSON 导出通过 `kp export` 获取数据，会包含已部署的 Snell 节点。
+
 上行模式切换在节点卡片上直接选择即可，后端会以任务形式执行 `kp install <协议> --<协议>-mode <模式> --no-install-cli`，并设置 `SKIP_CERT_DRY_RUN=1`，因此不会重新申请证书。切换完成后页面会自动刷新节点状态，客户端需要重新导入新的 YAML 或 URI。
 
 ## 目录与文件

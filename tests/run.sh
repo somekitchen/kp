@@ -277,6 +277,12 @@ SCRIPT
       --xhttp-reality-vless-auth mlkem
   assert_eq $'install\n--mode\nxhttp-reality\n--no-install-cli\n--xhttp-reality-domain\nxr.example.com\n--xhttp-reality-vless-encryption\n1\n--xhttp-reality-vless-auth\nmlkem' "$(cat "${xr_args_file}")"
 
+  local snell_args_file="${TMP_ROOT}/route-snell-args"
+  KP_ARGS_FILE="${snell_args_file}" KP_DEPLOY_SCRIPT="${fake_deploy}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" install snell \
+      --snell-host 203.0.113.10 --snell-port 6160
+  assert_eq $'install\n--mode\nsnell\n--no-install-cli\n--snell-host\n203.0.113.10\n--snell-port\n6160' "$(cat "${snell_args_file}")"
+
   local output rc
   set +e
   output="$(bash "${ROOT_DIR}/scripts/kp.sh" install web 2>&1)"
@@ -434,6 +440,11 @@ SCRIPT
   KP_ARGS_FILE="${xr_args_file}" KP_UNINSTALL_SCRIPT="${fake_uninstall}" \
     bash "${ROOT_DIR}/scripts/kp.sh" uninstall xhttp-reality --yes
   assert_eq $'--mode\nxhttp-reality\n--yes' "$(cat "${xr_args_file}")"
+
+  local snell_args_file="${TMP_ROOT}/route-snell-uninstall-args"
+  KP_ARGS_FILE="${snell_args_file}" KP_UNINSTALL_SCRIPT="${fake_uninstall}" \
+    bash "${ROOT_DIR}/scripts/kp.sh" uninstall snell --yes
+  assert_eq $'--mode\nsnell\n--yes' "$(cat "${snell_args_file}")"
 
   local output rc
   set +e
@@ -1061,6 +1072,244 @@ test_xhttp_mode() {
   )
 }
 
+test_snell_config_and_export() {
+  (
+    local base="${TMP_ROOT}/snell"
+    local state="${base}/state.json"
+    local new_state="${base}/new-state.json"
+    local clients="${base}/clients"
+    local config surge_line old_psk new_psk
+    mkdir -p "${base}" "${clients}"
+    jq -n '{
+      version: 2,
+      https_port: 8443,
+      https_fallback_port: 8446,
+      anytls_relay_port: 8447,
+      xhttp: null,
+      reality: null,
+      xhttp_reality: null,
+      anytls: null,
+      snell: null
+    }' >"${state}"
+    cp "${state}" "${new_state}"
+
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    parse_args install --mode snell \
+      --snell-host 203.0.113.10 \
+      --snell-port 6160 \
+      --snell-psk 0123456789abcdef
+    assert_eq "snell" "${MODE}"
+    assert_eq "203.0.113.10" "${SNELL_HOST}"
+    assert_eq "6160" "${SNELL_PORT}"
+
+    STATE_DIR="${base}"
+    STATE_FILE="${state}"
+    NEW_STATE_FILE="${new_state}"
+    CLIENT_DIR="${clients}"
+    prepare_snell_node
+    jq -e '.snell.host == "203.0.113.10" and .snell.port == 6160 and .snell.version == 5 and .snell.psk == "0123456789abcdef"' \
+      "${new_state}" >/dev/null || fail "snell state was not generated"
+
+    config="$(render_snell_config)"
+    grep -Fq '[snell-server]' <<<"${config}" || fail "snell config missing section"
+    grep -Fq 'listen = 0.0.0.0:6160' <<<"${config}" || fail "snell config missing listen"
+    grep -Fq 'psk = 0123456789abcdef' <<<"${config}" || fail "snell config missing psk"
+
+    write_snell_client
+    assert_file_contains "${clients}/snell-203.0.113.10.surge" \
+      'SNELL-203.0.113.10 = snell, 203.0.113.10, 6160, psk=0123456789abcdef, version=5'
+
+    cp "${new_state}" "${state}"
+    STATE_FILE="${state}"
+    NEW_STATE_FILE="${state}"
+    surge_line="$(render_snell_surge_line)"
+    assert_eq "SNELL-203.0.113.10 = snell, 203.0.113.10, 6160, psk=0123456789abcdef, version=5" "${surge_line}"
+    export_surge_content | grep -Fq 'version=5' || fail "surge export missing snell"
+    export_json_content | jq -e '.snell.protocol == "snell" and .snell.port == 6160 and .snell.version == 5' >/dev/null \
+      || fail "json export missing snell"
+
+    NEW_STATE_FILE="${new_state}"
+    old_psk="$(jq -r '.snell.psk' "${new_state}")"
+    SNELL_PSK=""
+    SNELL_PORT_EXPLICIT=0
+    SNELL_PORT=6160
+    ROTATE_SNELL_PSK=0
+    prepare_snell_node
+    assert_eq "${old_psk}" "$(jq -r '.snell.psk' "${new_state}")"
+
+    ROTATE_SNELL_PSK=1
+    prepare_snell_node
+    new_psk="$(jq -r '.snell.psk' "${new_state}")"
+    [[ "${new_psk}" != "${old_psk}" ]] || fail "snell PSK rotation did not change key"
+    validate_snell_psk "${new_psk}" || fail "rotated snell PSK is invalid"
+
+    set +e
+    validate_snell_host 'bad host'
+    local rc=$?
+    set -e
+    [[ "${rc}" -ne 0 ]] || fail "invalid snell host was accepted"
+  )
+}
+
+test_snell_uninstall_state() {
+  (
+    local dir="${TMP_ROOT}/snell-uninstall"
+    mkdir -p "${dir}"
+    STATE_DIR="${dir}"
+    STATE_FILE="${dir}/state.json"
+    printf '%s\n' '{"xhttp":null,"reality":null,"anytls":null,"snell":{"host":"203.0.113.10","port":6160,"psk":"0123456789abcdef","version":5}}' >"${STATE_FILE}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/uninstall-nginx-xhttp-reality.sh"
+    state_has snell || fail "snell state key was not resolved"
+    assert_eq "203.0.113.10" "$(jq -r '.snell.host' "${STATE_FILE}")"
+    MODE=snell
+    update_state_after_removal
+    jq -e '.snell == null' "${STATE_FILE}" >/dev/null
+    remaining_mode >/dev/null
+  )
+}
+
+test_snell_install_flow() {
+  (
+    local base="${TMP_ROOT}/snell-flow"
+    local fake_bin="${base}/bin"
+    local output
+    mkdir -p "${fake_bin}"
+    cat >"${fake_bin}/systemctl" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+    cat >"${fake_bin}/chown" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+    chmod 0755 "${fake_bin}/systemctl" "${fake_bin}/chown"
+    export PATH="${fake_bin}:${PATH}"
+
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    STATE_DIR="${base}/state"
+    STATE_FILE="${STATE_DIR}/state.json"
+    BACKUP_ROOT="${base}/backups"
+    CLIENT_DIR="${base}/clients"
+    SNELL_BIN="${base}/bin/snell-server"
+    SNELL_CONFIG_DIR="${base}/etc/snell"
+    SNELL_CONFIG="${SNELL_CONFIG_DIR}/snell-server.conf"
+    SNELL_SERVICE_NAME="snell-server"
+    SNELL_SERVICE_FILE="${base}/systemd/snell-server.service"
+    INSTALL_CLI=0
+    MODE=snell
+    ACTION=install
+    INTERACTIVE=0
+    SNELL_HOST="203.0.113.10"
+    SNELL_PORT=6160
+    SNELL_PORT_EXPLICIT=0
+    SNELL_PSK=""
+    ROTATE_SNELL_PSK=0
+    FORCE_SNELL_INSTALL=0
+
+    install_snell_dependencies() { :; }
+    ensure_snell_user() { install -d -m 0750 "${SNELL_CONFIG_DIR}"; }
+    install_snell_binary() {
+      cat >"${SNELL_BIN}" <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--version" ]]; then
+  printf 'snell-server v5.0.1\n'
+elif [[ "${1:-}" == "-c" ]]; then
+  exit 0
+fi
+SCRIPT
+      chmod 0755 "${SNELL_BIN}"
+    }
+
+    output="$(run_snell_install)"
+    grep -Fq 'Snell 部署完成' <<<"${output}" || fail "snell summary missing"
+    jq -e '.snell.host == "203.0.113.10" and .snell.port == 6160 and .snell.version == 5 and (.snell.psk | length == 64)' \
+      "${STATE_FILE}" >/dev/null || fail "snell install flow generated invalid state"
+    assert_file_contains "${SNELL_CONFIG}" 'listen = 0.0.0.0:6160'
+    assert_file_contains "${SNELL_SERVICE_FILE}" 'ExecStart='
+    assert_file_contains "${SNELL_SERVICE_FILE}" 'User=snell'
+    assert_file_contains "${CLIENT_DIR}/snell-203.0.113.10.surge" 'version=5'
+    assert_eq "5.0.1" "$(snell_installed_version)"
+
+    create_snell_backup >/dev/null
+    printf '%s\n' 'broken-config' >"${SNELL_CONFIG}"
+    printf '%s\n' 'broken-client' >"${CLIENT_DIR}/snell-203.0.113.10.surge"
+    restore_snell_backup >/dev/null 2>&1
+    assert_file_contains "${SNELL_CONFIG}" 'listen = 0.0.0.0:6160'
+    assert_file_contains "${CLIENT_DIR}/snell-203.0.113.10.surge" 'version=5'
+    cleanup_runtime
+  )
+}
+
+test_uninstall_preserves_snell() {
+  (
+    local base="${TMP_ROOT}/snell-preserve"
+    local fake_bin="${TMP_ROOT}/snell-preserve-bin"
+    mkdir -p "${fake_bin}"
+    cat >"${fake_bin}/systemctl" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+    cat >"${fake_bin}/nginx" <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+    chmod 0755 "${fake_bin}/systemctl" "${fake_bin}/nginx"
+    export PATH="${fake_bin}:${PATH}"
+
+    export STATE_DIR="${base}/state"
+    export STATE_FILE="${STATE_DIR}/state.json"
+    export BACKUP_ROOT="${base}/backups"
+    export CLIENT_DIR="${base}/clients"
+    export WEB_ROOT="${base}/www"
+    export NGINX_CONF="${base}/nginx/nginx.conf"
+    export NGINX_SITES_AVAILABLE="${base}/nginx/sites-available"
+    export NGINX_SITES_ENABLED="${base}/nginx/sites-enabled"
+    export NGINX_STREAM_DIR="${base}/nginx/stream"
+    export NGINX_STREAM_FILE="${NGINX_STREAM_DIR}/stream.conf"
+    export XRAY_CONFIG="${base}/xray/proxy-stack.json"
+    export XRAY_SERVICE_FILE="${base}/systemd/xray-proxy-stack.service"
+    export SING_BOX_CONFIG="${base}/sing-box/anytls.json"
+    export SING_BOX_SERVICE_FILE="${base}/systemd/sing-box-anytls.service"
+    export SING_BOX_SERVICE_DROPIN_DIR="${SING_BOX_SERVICE_FILE}.d"
+    export SING_BOX_CERT_DIR="${base}/sing-box/certs"
+    export SNELL_CONFIG_DIR="${base}/snell"
+    export SNELL_CONFIG="${SNELL_CONFIG_DIR}/snell-server.conf"
+    export SNELL_SERVICE_FILE="${base}/systemd/snell-server.service"
+    export CERT_HOOK="${base}/letsencrypt/10-reload.sh"
+
+    mkdir -p "${STATE_DIR}" "${CLIENT_DIR}" "${NGINX_SITES_AVAILABLE}" \
+      "${NGINX_SITES_ENABLED}" "${NGINX_STREAM_DIR}" "${XRAY_CONFIG%/*}" \
+      "${XRAY_SERVICE_FILE%/*}" "${SNELL_CONFIG_DIR}" "${SNELL_SERVICE_FILE%/*}" \
+      "${CERT_HOOK%/*}"
+    printf '%s\n' '{"xhttp":{"domain":"x.example.com"},"snell":{"host":"203.0.113.10","port":6160,"psk":"0123456789abcdef","version":5}}' >"${STATE_FILE}"
+    printf '%s\n' 'events {}' >"${NGINX_CONF}"
+    printf '%s\n' 'stream {}' >"${NGINX_STREAM_FILE}"
+    printf '%s\n' 'xray' >"${XRAY_CONFIG}"
+    printf '%s\n' '[snell-server]' >"${SNELL_CONFIG}"
+    printf '%s\n' 'snell-service' >"${SNELL_SERVICE_FILE}"
+    printf '%s\n' 'xhttp-client' >"${CLIENT_DIR}/xhttp-x.example.com.yaml"
+    printf '%s\n' 'snell-client' >"${CLIENT_DIR}/snell-203.0.113.10.surge"
+
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/uninstall-nginx-xhttp-reality.sh"
+    MODE=xhttp
+    update_state_after_removal
+    full_uninstall 1 >/dev/null
+
+    [[ -f "${SNELL_CONFIG}" ]] || fail "snell config was removed"
+    [[ -f "${SNELL_SERVICE_FILE}" ]] || fail "snell service was removed"
+    [[ -f "${CLIENT_DIR}/snell-203.0.113.10.surge" ]] || fail "snell client was removed"
+    [[ -f "${STATE_FILE}" ]] || fail "state file was removed"
+    jq -e '.snell != null and .xhttp == null' "${STATE_FILE}" >/dev/null \
+      || fail "snell state was not preserved"
+    [[ ! -e "${XRAY_CONFIG}" ]] || fail "xray config was not removed"
+    [[ ! -e "${CLIENT_DIR}/xhttp-x.example.com.yaml" ]] || fail "xhttp client was not removed"
+  )
+}
+
 run_test 'shell syntax' test_shell_syntax
 run_test 'version command' test_version
 run_test 'local installer manifest' test_local_installer_manifest
@@ -1085,6 +1334,10 @@ run_test 'process lock' test_process_lock
 run_test 'certificate renewal detection' test_certificate_renewal_detection
 run_test 'config builders' test_config_builders
 run_test 'xhttp mode selection' test_xhttp_mode
+run_test 'snell config and export' test_snell_config_and_export
+run_test 'snell uninstall state' test_snell_uninstall_state
+run_test 'snell install flow' test_snell_install_flow
+run_test 'uninstall preserves snell' test_uninstall_preserves_snell
 run_test 'xhttp reality client' test_xhttp_reality_client
 run_test 'xhttp reality encryption reuse' test_xhttp_reality_encryption_reuse
 run_test 'xhttp reality nginx fallback' test_xhttp_reality_nginx

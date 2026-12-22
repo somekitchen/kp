@@ -2,12 +2,13 @@
 
 当前版本：`0.4.0`
 
-Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI 在同一台服务器上复用公网 443：
+Debian/Ubuntu 上的代理栈部署工具。Nginx 协议通过 Nginx stream 按 SNI 在同一台服务器上复用公网 443；Snell v5 使用独立端口：
 
 - XHTTP：Nginx TLS + XHTTP，上行模式可选 `packet-up` / `stream-up` / `auto`
 - REALITY：Xray VLESS TCP + REALITY + Vision
 - XHTTP + REALITY：Xray VLESS XHTTP + REALITY，支持本地 Nginx 静态站回落、可选 ML-KEM VLESS Encryption，上行模式同样可选
 - AnyTLS：sing-box
+- Snell：官方 Snell v5.0.1 服务端，独立端口运行，支持 Surge 客户端导出
 - Let's Encrypt HTTP-01 证书与自动续期
 - Clash / Surge / URI / JSON 客户端配置导出
 - 安装前检查、配置校验、失败回滚和健康检查
@@ -20,9 +21,10 @@ Debian/Ubuntu 上的 Nginx 代理栈部署工具，通过 Nginx stream 按 SNI �
 - Nginx 1.18+，包含 `ngx_stream_module`
 - x86_64/amd64 或 aarch64/arm64
 - Bash、util-linux、curl、jq、OpenSSL、Certbot
+- Snell v5 需要官方 Linux 二进制、TCP/UDP 端口（默认 6160），不需要域名或证书
 - 公网 80/TCP、443/TCP
 - 全新服务器或未占用 80/443 的服务器
-- 各节点域名已解析到服务器，并允许 Let's Encrypt HTTP-01 验证
+- 使用 Nginx 的节点域名已解析到服务器，并允许 Let's Encrypt HTTP-01 验证
 
 ## 一键安装
 
@@ -152,10 +154,13 @@ sudo kp install xhttp --xhttp-domain xhttp.example.com
 sudo kp install reality --reality-domain reality.example.com
 sudo kp install xhttp-reality --xhttp-reality-domain xhttp-reality.example.com
 sudo kp install anytls --anytls-domain anytls.example.com
+sudo kp install snell --snell-host 203.0.113.10
 sudo kp install all
 ```
 
 默认只处理本次 `--mode` 对应协议。已有 XHTTP / XHTTP + REALITY 的 VLESS Encryption 密钥默认复用，只有分别显式传入 `--rotate-xhttp-key` 或 `--rotate-xhttp-reality-key` 才会轮换。
+
+`all` 保持原有 Nginx 协议集合，不自动包含 Snell；Snell 需要显式使用 `kp install snell`。
 
 需要同时重检并修复其它已安装协议时：
 
@@ -193,6 +198,43 @@ sudo kp install xhttp-reality \
 
 VLESS Encryption 默认关闭。`mlkem` 使用 ML-KEM-768，属于后量子认证；`x25519` 握手更轻但不抗量子。开启后客户端必须同时支持 `REALITY + XHTTP + VLESS Encryption`，移动端和第三方客户端兼容性会比普通 REALITY 更窄。
 
+## Snell v5
+
+Snell 节点使用 Surge 官方 `snell-server v5.0.1` 服务端，独立监听端口，不经过 Nginx 的 443 SNI 分流，也不需要域名或 TLS 证书。当前 `kp` 只支持到 Snell v5，不安装 v6 beta 服务端。
+
+```bash
+sudo kp install snell \
+  --snell-host 203.0.113.10 \
+  --snell-port 6160
+```
+
+- `--snell-host`：客户端连接的服务器公网 IPv4 或域名，写入状态和导出配置
+- `--snell-port`：默认 `6160`，TCP 和 UDP 使用同一端口
+- `--snell-psk`：可选；留空时自动生成 64 位十六进制随机 PSK
+- `--rotate-snell-psk`：显式轮换已有 Snell PSK
+
+服务端会下载官方 `snell-server-v5.0.1-linux-amd64.zip` 或 `snell-server-v5.0.1-linux-aarch64.zip`，并按仓库中固定的 SHA-256 校验后安装为 `/usr/local/bin/snell-server`。配置位于 `/etc/snell/snell-server.conf`，systemd 服务为 `snell-server.service`。
+
+防火墙需要同时放行该端口的 TCP 和 UDP。Snell v5 的 UDP relay 和 QUIC Proxy Mode 依赖同端口 UDP；只放行 TCP 会导致 UDP/QUIC 相关能力不可用。
+
+部署后生成 Surge 客户端配置 `/root/proxy-stack-clients/snell-<host>.surge`：
+
+```ini
+[Proxy]
+SNELL-203.0.113.10 = snell, 203.0.113.10, 6160, psk=<PSK>, version=5
+```
+
+也可以通过命令导出：
+
+```bash
+sudo kp export --format surge
+sudo kp export --format json
+```
+
+当前 Clash/Mihomo 和 URI/list 导出不包含 Snell v5，因为这两个格式没有经过验证的 v5 通用字段；Surge 和 JSON 导出包含 Snell 节点。Surge Mac 6.4.4 支持到 Snell v5，Snell v6 需要更新的 Surge 客户端。
+
+Snell 以性能为主要设计目标，官方明确说明其不提供前向保密和专门防重放机制；如果安全属性优先，应继续使用 XHTTP、REALITY 或 AnyTLS 等 TLS 方案。
+
 ## Web 管理面板
 
 ```bash
@@ -203,6 +245,8 @@ sudo bash /usr/local/lib/kp/scripts/install-web-panel.sh
 
 部署向导里可以直接为 XHTTP 与 XHTTP + REALITY 选择上行模式；节点管理卡片上的「上行模式」下拉框可在 `packet-up`、`stream-up`、`auto` 之间切换，变更以任务形式执行并展示完整日志。详细说明见 `web/README.md`。
 
+当前 Web 面板尚未提供 Snell 的部署和节点管理入口，请使用 `kp install snell` 等 CLI 命令操作 Snell。
+
 ## 卸载
 
 ```bash
@@ -210,6 +254,7 @@ sudo kp uninstall all
 sudo kp uninstall all --yes
 sudo kp uninstall xhttp --yes
 sudo kp uninstall xhttp-reality --yes
+sudo kp uninstall snell --yes
 ```
 
 部分卸载会先备份当前状态，再删除选中节点并重建剩余节点。如果重建失败，会自动恢复卸载前的 Nginx、Xray、sing-box、状态文件、客户端配置和静态站；证书、静态站与核心二进制的 `--purge-*` 删除只在卸载成功后执行。
@@ -218,6 +263,8 @@ sudo kp uninstall xhttp-reality --yes
 
 - 状态文件：`/etc/nginx-proxy-stack/state.json`，XHTTP 节点通过 `xhttp.mode`、`xhttp-reality` 节点通过 `xhttp_reality.mode` 记录上行模式
 - 客户端配置：`/root/proxy-stack-clients`
+- Snell 服务端配置：`/etc/snell/snell-server.conf`
+- Snell systemd 服务：`snell-server.service`
 - 部署备份：`/etc/nginx-proxy-stack/backups`
 - 卸载备份：`/root/proxy-stack-uninstall-backups`
 - 快捷命令：`/usr/local/bin/kp`
@@ -260,6 +307,7 @@ sudo STATIC_SITE_SOURCE_ROOT=/srv/proxy-sites \
 
 - 脚本只适用于专用服务器，不应与其它 Web 服务共用 80/443。
 - 公网 443 由 Nginx stream 根据 SNI 转发。
+- Snell 使用独立端口，不参与 Nginx 443 SNI 分流；防火墙只应按需放行它的 TCP/UDP 端口。
 - 公网 443 到后端的链路启用 PROXY protocol，XHTTP 与 REALITY 会保留真实客户端 IP。
 - sing-box 1.13+ 已移除入站 PROXY protocol 支持；AnyTLS 通过本机 Nginx stream relay 消费 PROXY 头，真实 IP 可从入口审计日志获取。
 - 入口审计日志默认写入 `/var/log/nginx/proxy-stack-stream.log`；设置 `STREAM_CONN_LIMIT` 可启用按真实 IP 的并发连接限制（`0` 表示不限制）。

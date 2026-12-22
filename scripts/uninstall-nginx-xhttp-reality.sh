@@ -43,6 +43,11 @@ SING_BOX_SERVICE_FILE="${SING_BOX_SERVICE_FILE:-/etc/systemd/system/${SING_BOX_S
 SING_BOX_SERVICE_DROPIN_DIR="${SING_BOX_SERVICE_DROPIN_DIR:-${SING_BOX_SERVICE_FILE}.d}"
 SING_BOX_BIN="${SING_BOX_BIN:-/usr/local/bin/sing-box}"
 SING_BOX_CERT_DIR="${SING_BOX_CERT_DIR:-/etc/sing-box/anytls}"
+SNELL_BIN="${SNELL_BIN:-/usr/local/bin/snell-server}"
+SNELL_CONFIG_DIR="${SNELL_CONFIG_DIR:-/etc/snell}"
+SNELL_CONFIG="${SNELL_CONFIG:-${SNELL_CONFIG_DIR}/snell-server.conf}"
+SNELL_SERVICE_NAME="${SNELL_SERVICE_NAME:-snell-server}"
+SNELL_SERVICE_FILE="${SNELL_SERVICE_FILE:-/etc/systemd/system/${SNELL_SERVICE_NAME}.service}"
 CERT_HOOK="${CERT_HOOK:-/etc/letsencrypt/renewal-hooks/deploy/10-proxy-stack-reload-nginx.sh}"
 DEPLOY_SCRIPT="${DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}"
 VERSION_FILE="${KP_VERSION_FILE:-}"
@@ -55,6 +60,7 @@ PURGE_CERT="${PURGE_CERT:-0}"
 PURGE_SITE="${PURGE_SITE:-0}"
 PURGE_XRAY="${PURGE_XRAY:-0}"
 PURGE_SING_BOX="${PURGE_SING_BOX:-0}"
+PURGE_SNELL="${PURGE_SNELL:-0}"
 BACKUP_KEEP="${BACKUP_KEEP:-10}"
 BACKUP_DIR=""
 UNINSTALL_TX_ACTIVE=0
@@ -63,6 +69,8 @@ XHTTP_DOMAIN=""
 REALITY_DOMAIN=""
 XHTTP_REALITY_DOMAIN=""
 ANYTLS_DOMAIN=""
+SNELL_HOST=""
+SNELL_PORT=""
 
 info() { printf '==> %s\n' "$*"; }
 warn() { printf '警告：%s\n' "$*" >&2; }
@@ -76,7 +84,7 @@ fi
 
 usage() {
   cat <<'USAGE'
-卸载 XHTTP / REALITY / XHTTP + REALITY / AnyTLS 混合部署节点。
+卸载 XHTTP / REALITY / XHTTP + REALITY / AnyTLS / Snell 混合部署节点。
 
 交互模式：
   sudo bash uninstall-nginx-xhttp-reality.sh
@@ -86,22 +94,24 @@ usage() {
   sudo bash uninstall-nginx-xhttp-reality.sh --mode reality --yes
   sudo bash uninstall-nginx-xhttp-reality.sh --mode xhttp-reality --yes
   sudo bash uninstall-nginx-xhttp-reality.sh --mode anytls --yes
+  sudo bash uninstall-nginx-xhttp-reality.sh --mode snell --yes
   sudo bash uninstall-nginx-xhttp-reality.sh --mode all --yes
 
 参数：
-  --mode xhttp|reality|xhttp-reality|anytls|all
+  --mode xhttp|reality|xhttp-reality|anytls|snell|all
   -y, --yes
   --purge-cert
   --purge-site
   --purge-xray
   --purge-sing-box
+  --purge-snell
   --version
   -h, --help
 
 默认行为：
-  - 删除选中节点的 Nginx、Xray/sing-box 状态和客户端配置
+  - 删除选中节点的 Nginx、Xray/sing-box/Snell 状态和客户端配置
   - 删除节点后自动重建剩余节点配置并重载服务
-  - 全部卸载时停止并移除 xray-proxy-stack.service、sing-box-anytls.service 及其 drop-in
+  - 全部卸载时停止并移除 xray-proxy-stack.service、sing-box-anytls.service、snell-server.service 及其 drop-in
   - 保留证书、静态站和内核二进制，除非指定 purge 参数
   - 删除前备份到 /root/proxy-stack-uninstall-backups
   - 部分卸载重建失败时自动恢复到卸载前配置
@@ -136,6 +146,10 @@ parse_args() {
         PURGE_SING_BOX=1
         shift
         ;;
+      --purge-snell)
+        PURGE_SNELL=1
+        shift
+        ;;
       -h|--help)
         usage
         exit 0
@@ -159,7 +173,6 @@ require_tools() {
   command -v jq >/dev/null 2>&1 || die "未安装 jq。"
   command -v python3 >/dev/null 2>&1 || die "未安装 python3。"
   command -v flock >/dev/null 2>&1 || die "未安装 flock，请安装 util-linux。"
-  command -v nginx >/dev/null 2>&1 || die "未安装 nginx。"
   command -v systemctl >/dev/null 2>&1 || die "当前系统没有 systemd。"
   if ! [[ "${WEB_ROOT}" =~ ^/[A-Za-z0-9._/-]+$ ]] || ! absolute_path_is_safe "${WEB_ROOT}"; then
     die "WEB_ROOT 路径不合法：${WEB_ROOT}"
@@ -169,7 +182,7 @@ require_tools() {
 
 preflight_uninstall() {
   local needs_rebuild=0 candidate
-  if [[ "${MODE}" != "all" ]]; then
+  if [[ "${MODE}" != "all" && "${MODE}" != "snell" ]]; then
     for candidate in xhttp reality xhttp-reality anytls; do
       [[ "${candidate}" == "${MODE}" ]] && continue
       if state_has "${candidate}"; then
@@ -178,6 +191,11 @@ preflight_uninstall() {
       fi
     done
   fi
+  case "${MODE}" in
+    xhttp|reality|xhttp-reality|anytls)
+      command -v nginx >/dev/null 2>&1 || die "未安装 nginx。"
+      ;;
+  esac
   if ((needs_rebuild == 1)); then
     [[ -f "${DEPLOY_SCRIPT}" ]] \
       || die "找不到部署脚本 ${DEPLOY_SCRIPT}，为避免删除后无法重建剩余节点，卸载已取消。"
@@ -207,25 +225,27 @@ choose_mode() {
   2. 卸载 REALITY
   3. 卸载 AnyTLS
   4. 卸载 XHTTP + REALITY
-  5. 全部卸载
-  6. 退出
+  5. 卸载 Snell
+  6. 全部卸载
+  7. 退出
 MENU
-  read -r -p "请输入选项 [1-6]: " choice
+  read -r -p "请输入选项 [1-7]: " choice
   case "${choice}" in
     1) MODE="xhttp" ;;
     2) MODE="reality" ;;
     3) MODE="anytls" ;;
     4) MODE="xhttp-reality" ;;
-    5) MODE="all" ;;
-    6) exit 0 ;;
+    5) MODE="snell" ;;
+    6) MODE="all" ;;
+    7) exit 0 ;;
     *) die "无效选项：${choice}" ;;
   esac
 }
 
 validate_mode() {
   case "${MODE}" in
-    xhttp|reality|xhttp-reality|anytls|all) ;;
-    *) die "--mode 只能是 xhttp、reality、xhttp-reality、anytls 或 all。" ;;
+    xhttp|reality|xhttp-reality|anytls|snell|all) ;;
+    *) die "--mode 只能是 xhttp、reality、xhttp-reality、anytls、snell 或 all。" ;;
   esac
 }
 
@@ -267,6 +287,10 @@ resolve_targets() {
   if [[ "${MODE}" == "all" || "${MODE}" == "anytls" ]]; then
     ANYTLS_DOMAIN="$(state_domain anytls)"
   fi
+  if [[ "${MODE}" == "all" || "${MODE}" == "snell" ]] && state_has snell; then
+    SNELL_HOST="$(jq -r '.snell.host // empty' "${STATE_FILE}")"
+    SNELL_PORT="$(jq -r '.snell.port // empty' "${STATE_FILE}")"
+  fi
 
   if [[ -n "${XHTTP_DOMAIN}" ]]; then
     validate_domain "${XHTTP_DOMAIN}" || die "状态文件中的 XHTTP 域名不合法。"
@@ -291,6 +315,7 @@ confirm_removal() {
   [[ -n "${REALITY_DOMAIN}" ]] && printf '  REALITY: %s\n' "${REALITY_DOMAIN}"
   [[ -n "${XHTTP_REALITY_DOMAIN}" ]] && printf '  XHTTP+REALITY: %s\n' "${XHTTP_REALITY_DOMAIN}"
   [[ -n "${ANYTLS_DOMAIN}" ]] && printf '  AnyTLS:  %s\n' "${ANYTLS_DOMAIN}"
+  [[ -n "${SNELL_HOST}" ]] && printf '  Snell:   %s:%s\n' "${SNELL_HOST}" "${SNELL_PORT}"
   [[ "${PURGE_CERT}" == "1" ]] && printf '  同时删除证书\n'
   [[ "${PURGE_SITE}" == "1" ]] && printf '  同时删除静态站目录\n'
   [[ "${PURGE_XRAY}" == "1" ]] && printf '  同时删除 Xray 二进制\n'
@@ -307,6 +332,7 @@ create_backup() {
     "${BACKUP_DIR}/nginx/sites-available" \
     "${BACKUP_DIR}/nginx/sites-enabled" \
     "${BACKUP_DIR}/xray" \
+    "${BACKUP_DIR}/snell" \
     "${BACKUP_DIR}/clients" \
     "${BACKUP_DIR}/static-sites"
 
@@ -317,6 +343,8 @@ create_backup() {
   [[ -f "${XRAY_SERVICE_FILE}" ]] && cp -a "${XRAY_SERVICE_FILE}" "${BACKUP_DIR}/xray/"
   [[ -f "${SING_BOX_CONFIG}" ]] && cp -a "${SING_BOX_CONFIG}" "${BACKUP_DIR}/xray/"
   [[ -f "${SING_BOX_SERVICE_FILE}" ]] && cp -a "${SING_BOX_SERVICE_FILE}" "${BACKUP_DIR}/xray/"
+  [[ -f "${SNELL_CONFIG}" ]] && cp -a "${SNELL_CONFIG}" "${BACKUP_DIR}/snell/server.conf"
+  [[ -f "${SNELL_SERVICE_FILE}" ]] && cp -a "${SNELL_SERVICE_FILE}" "${BACKUP_DIR}/snell/snell-server.service"
   [[ -d "${SING_BOX_SERVICE_DROPIN_DIR}" ]] && cp -a "${SING_BOX_SERVICE_DROPIN_DIR}" "${BACKUP_DIR}/xray/"
   [[ -d "${SING_BOX_CERT_DIR}" ]] && cp -a "${SING_BOX_CERT_DIR}" "${BACKUP_DIR}/xray/sing-box-certs"
   [[ -f "${CERT_HOOK}" ]] && cp -a "${CERT_HOOK}" "${BACKUP_DIR}/cert-hook.sh"
@@ -421,9 +449,16 @@ restore_uninstall_backup() {
   shopt -u nullglob
 
   restore_file_from_backup "${BACKUP_DIR}/state.json" "${STATE_FILE}"
+  restore_file_from_backup "${BACKUP_DIR}/snell/server.conf" "${SNELL_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/snell/snell-server.service" "${SNELL_SERVICE_FILE}"
 
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
+    if [[ -f "${STATE_FILE}" ]] && jq -e '.snell != null' "${STATE_FILE}" >/dev/null 2>&1; then
+      systemctl enable "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+      systemctl restart "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 \
+        || warn "旧 Snell 服务恢复失败。"
+    fi
     if [[ -f "${STATE_FILE}" ]] && jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${STATE_FILE}" >/dev/null 2>&1; then
       systemctl enable "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
       systemctl restart "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 \
@@ -472,7 +507,9 @@ remove_clients() {
   [[ -n "${domain}" ]] || return 0
   rm -f \
     "${CLIENT_DIR}/${protocol}-${domain}.yaml" \
-    "${CLIENT_DIR}/${protocol}-${domain}.uri"
+    "${CLIENT_DIR}/${protocol}-${domain}.uri" \
+    "${CLIENT_DIR}/${protocol}-${domain}.surge" \
+    "${CLIENT_DIR}/${protocol}-${domain}.json"
 }
 
 purge_certificate() {
@@ -497,11 +534,12 @@ update_state_after_removal() {
   tmp="$(mktemp "${STATE_DIR}/.state.remove.XXXXXX")"
   jq \
     --arg mode "${MODE}" \
-    'if $mode == "all" then .xhttp = null | .reality = null | .xhttp_reality = null | .anytls = null
+    'if $mode == "all" then .xhttp = null | .reality = null | .xhttp_reality = null | .anytls = null | .snell = null
      elif $mode == "xhttp" then .xhttp = null
      elif $mode == "reality" then .reality = null
      elif $mode == "xhttp-reality" then .xhttp_reality = null
      elif $mode == "anytls" then .anytls = null
+     elif $mode == "snell" then .snell = null
      else . end' \
     "${STATE_FILE}" >"${tmp}"
   chmod 0600 "${tmp}"
@@ -558,6 +596,18 @@ remove_anytls_runtime() {
   fi
 }
 
+remove_snell_runtime() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  fi
+  rm -f "${SNELL_SERVICE_FILE}" "${SNELL_CONFIG}"
+  rmdir "${SNELL_CONFIG_DIR}" 2>/dev/null || true
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload
+    systemctl reset-failed "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  fi
+}
+
 remove_stream_include() {
   [[ -f "${NGINX_CONF}" ]] || return 0
   python3 - "${NGINX_CONF}" "${NGINX_STREAM_FILE}" <<'PY'
@@ -579,6 +629,7 @@ PY
 }
 
 full_uninstall() {
+  local keep_snell="${1:-0}"
   info "停止并移除 Xray 和 sing-box 服务"
   if command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
@@ -591,6 +642,9 @@ full_uninstall() {
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
     systemctl reset-failed "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  fi
+  if ((keep_snell == 0)); then
+    remove_snell_runtime
   fi
 
   info "移除 Nginx 分流和站点配置"
@@ -606,13 +660,24 @@ full_uninstall() {
   shopt -u nullglob
 
   rm -f "${CERT_HOOK}"
-  shopt -s nullglob
-  for file in "${CLIENT_DIR}"/*; do
-    rm -f "${file}"
-  done
-  shopt -u nullglob
-  rmdir "${CLIENT_DIR}" 2>/dev/null || true
-  rm -f "${STATE_FILE}"
+  if ((keep_snell == 1)); then
+    shopt -s nullglob
+    for file in "${CLIENT_DIR}"/*; do
+      case "${file##*/}" in
+        snell-*) continue ;;
+      esac
+      rm -f "${file}"
+    done
+    shopt -u nullglob
+  else
+    shopt -s nullglob
+    for file in "${CLIENT_DIR}"/*; do
+      rm -f "${file}"
+    done
+    shopt -u nullglob
+    rmdir "${CLIENT_DIR}" 2>/dev/null || true
+    rm -f "${STATE_FILE}"
+  fi
 
   if command -v nginx >/dev/null 2>&1; then
     nginx -t
@@ -655,6 +720,8 @@ main() {
     needed=1
   elif [[ "${MODE}" == "anytls" ]] && state_has anytls; then
     needed=1
+  elif [[ "${MODE}" == "snell" ]] && state_has snell; then
+    needed=1
   fi
 
   if ((needed == 0)); then
@@ -684,6 +751,10 @@ main() {
     remove_clients anytls "${ANYTLS_DOMAIN}"
     remove_anytls_runtime
   fi
+  if [[ "${MODE}" == "snell" || "${MODE}" == "all" ]]; then
+    remove_clients snell "${SNELL_HOST}"
+    remove_snell_runtime
+  fi
 
   if [[ "${MODE}" == "all" ]]; then
     full_uninstall
@@ -693,7 +764,18 @@ main() {
     update_state_after_removal
     remaining="$(remaining_mode)"
 
-    if [[ -z "${remaining}" ]]; then
+    if [[ "${MODE}" == "snell" ]]; then
+      if [[ -z "${remaining}" ]]; then
+        info "已无剩余节点，移除共享代理栈。"
+        full_uninstall
+        full_teardown=1
+      else
+        info "Snell 已卸载，Nginx 代理栈保持不变。"
+      fi
+    elif [[ -z "${remaining}" ]] && state_has snell; then
+      info "已无 Nginx 协议节点，移除 Nginx/Xray/sing-box，保留 Snell。"
+      full_uninstall 1
+    elif [[ -z "${remaining}" ]]; then
       info "已无剩余节点，移除共享代理栈。"
       full_uninstall
       full_teardown=1
@@ -726,6 +808,10 @@ main() {
   if ((full_teardown == 1)) && [[ "${PURGE_SING_BOX}" == "1" ]]; then
     info "删除 sing-box 二进制"
     rm -f "${SING_BOX_BIN}" || warn "sing-box 二进制删除失败：${SING_BOX_BIN}"
+  fi
+  if [[ "${MODE}" == "snell" || "${MODE}" == "all" ]] && [[ "${PURGE_SNELL}" == "1" ]]; then
+    info "删除 Snell 二进制"
+    rm -f "${SNELL_BIN}" || warn "Snell 二进制删除失败：${SNELL_BIN}"
   fi
 
   info "节点卸载完成。配置备份：${BACKUP_DIR}"

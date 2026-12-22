@@ -39,7 +39,8 @@ kp - 代理栈管理
   kp version
 
 参数：
-  TARGET: all / xhttp / reality / xhttp-reality / anytls
+  TARGET: all / xhttp / reality / xhttp-reality / anytls / snell
+  all 不包含 Snell，Snell 需要显式指定
   MODE:   packet-up / stream-up / auto（仅 xhttp 和 xhttp-reality 支持）
   FORMAT: clash / surge / uri / json / list
   kp install/uninstall 必须指定 TARGET；kp bbr 默认查看状态，apply/plan/rollback 需要 sudo
@@ -52,6 +53,7 @@ kp - 代理栈管理
 示例：
   sudo kp install xhttp --repair-existing
   sudo kp install xhttp-reality --xhttp-reality-domain xr.example.com
+  sudo kp install snell --snell-host 203.0.113.10 --snell-port 6160
   sudo kp mode xhttp stream-up
   sudo kp mode xhttp-reality auto
   sudo kp install all
@@ -129,15 +131,16 @@ menu_install() {
     cat <<'MENU'
 
 ========== 安装 / 修复 ==========
-  1. 安装或更新全部协议
+  1. 安装或更新全部 Nginx 协议
   2. 安装 / 修复 XHTTP
   3. 安装 / 修复 REALITY
   4. 安装 / 修复 AnyTLS
   5. 安装 / 修复 XHTTP + REALITY
-  6. 自动修复所有已安装协议
+  6. 安装 / 修复 Snell v5
+  7. 自动修复 Nginx 协议
   0. 返回主菜单
 MENU
-    read -r -p "请选择 [0-6]: " choice || return 0
+    read -r -p "请选择 [0-7]: " choice || return 0
     case "${choice}" in
       1)
         if require_deploy_script; then
@@ -158,6 +161,12 @@ MENU
         menu_pause
         ;;
       6)
+        if require_deploy_script; then
+          run_deploy_action install --mode snell --no-install-cli || true
+        fi
+        menu_pause
+        ;;
+      7)
         if command -v jq >/dev/null 2>&1 && require_deploy_script; then
           installed_mode="$(jq -r 'if .xhttp != null then "xhttp" elif .reality != null then "reality" elif .xhttp_reality != null then "xhttp-reality" elif .anytls != null then "anytls" else empty end' "${STATE_FILE}" 2>/dev/null || true)"
           if [[ -n "${installed_mode}" ]]; then
@@ -282,10 +291,11 @@ menu_uninstall() {
   2. 卸载 REALITY
   3. 卸载 AnyTLS
   4. 卸载 XHTTP + REALITY
-  5. 卸载全部协议
+  5. 卸载 Snell
+  6. 卸载全部协议
   0. 返回主菜单
 MENU
-    read -r -p "请选择 [0-5]: " choice || return 0
+    read -r -p "请选择 [0-6]: " choice || return 0
     if ! require_uninstall_script; then
       menu_pause
       continue
@@ -316,6 +326,12 @@ MENU
         menu_pause
         ;;
       5)
+        if menu_confirm_uninstall "Snell"; then
+          run_uninstall_action --mode snell --yes || true
+        fi
+        menu_pause
+        ;;
+      6)
         if menu_confirm_uninstall "全部协议"; then
           run_uninstall_action --mode all --yes || true
         fi
@@ -417,12 +433,12 @@ kp_main() {
     shift
     target="${1:-}"
     if [[ -z "${target}" ]]; then
-      echo "错误：kp install 必须指定目标：all、xhttp、reality、xhttp-reality 或 anytls。" >&2
+      echo "错误：kp install 必须指定目标：all、xhttp、reality、xhttp-reality、anytls 或 snell。" >&2
       echo "示例：sudo kp install all" >&2
       exit 1
     fi
     if [[ "${target}" == "--mode" || "${target}" == --mode=* ]]; then
-      echo "错误：kp install 现在要求位置参数，请使用：kp install all|xhttp|reality|xhttp-reality|anytls" >&2
+      echo "错误：kp install 现在要求位置参数，请使用：kp install all|xhttp|reality|xhttp-reality|anytls|snell" >&2
       exit 1
     fi
     shift
@@ -437,14 +453,14 @@ kp_main() {
         usage
         return 0
         ;;
-      all|xhttp|reality|xhttp-reality|anytls)
+      all|xhttp|reality|xhttp-reality|anytls|snell)
         [[ -x "${DEPLOY_SCRIPT}" || -f "${DEPLOY_SCRIPT}" ]] \
           || { echo "错误：找不到 ${DEPLOY_SCRIPT}" >&2; exit 1; }
         exec bash "${DEPLOY_SCRIPT}" install --mode "${target}" --no-install-cli "$@"
         ;;
       *)
         echo "错误：未知安装目标：${target}" >&2
-        echo "可选目标：all、xhttp、reality、xhttp-reality、anytls。" >&2
+        echo "可选目标：all、xhttp、reality、xhttp-reality、anytls、snell。" >&2
         exit 1
         ;;
     esac
@@ -480,12 +496,12 @@ kp_main() {
     shift
     target="${1:-}"
     if [[ -z "${target}" ]]; then
-      echo "错误：kp uninstall 必须指定目标：all、xhttp、reality、xhttp-reality 或 anytls。" >&2
+      echo "错误：kp uninstall 必须指定目标：all、xhttp、reality、xhttp-reality、anytls 或 snell。" >&2
       echo "示例：sudo kp uninstall all --yes" >&2
       exit 1
     fi
     if [[ "${target}" == "--mode" || "${target}" == --mode=* ]]; then
-      echo "错误：kp uninstall 现在要求位置参数，请使用：kp uninstall all|xhttp|reality|xhttp-reality|anytls" >&2
+      echo "错误：kp uninstall 现在要求位置参数，请使用：kp uninstall all|xhttp|reality|xhttp-reality|anytls|snell" >&2
       exit 1
     fi
     shift
@@ -500,14 +516,14 @@ kp_main() {
         usage
         return 0
         ;;
-      all|xhttp|reality|xhttp-reality|anytls)
+      all|xhttp|reality|xhttp-reality|anytls|snell)
         [[ -f "${UNINSTALL_SCRIPT}" ]] \
           || { echo "错误：找不到 ${UNINSTALL_SCRIPT}" >&2; exit 1; }
         exec bash "${UNINSTALL_SCRIPT}" --mode "${target}" "$@"
         ;;
       *)
         echo "错误：未知卸载目标：${target}" >&2
-        echo "可选目标：all、xhttp、reality、xhttp-reality、anytls。" >&2
+        echo "可选目标：all、xhttp、reality、xhttp-reality、anytls、snell。" >&2
         exit 1
         ;;
     esac

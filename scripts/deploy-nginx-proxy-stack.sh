@@ -6,7 +6,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-# 在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY、XHTTP + REALITY 和 AnyTLS。
+# 在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY、XHTTP + REALITY、AnyTLS 和 Snell。
 # 公网 443 由 Nginx stream 按 SNI 分流，本机 Nginx HTTPS 监听 8443。
 # AnyTLS 由 sing-box 在 127.0.0.1:8445 终止 TLS。
 #
@@ -60,6 +60,13 @@ SING_BOX_CERT_DIR="${SING_BOX_CERT_DIR:-/etc/sing-box/anytls}"
 SING_BOX_CERT_ROOT="${SING_BOX_CERT_ROOT:-$(dirname "${SING_BOX_CERT_DIR}")}"
 SING_BOX_CERT_FILE="${SING_BOX_CERT_DIR}/fullchain.pem"
 SING_BOX_KEY_FILE="${SING_BOX_CERT_DIR}/privkey.pem"
+SNELL_BIN="${SNELL_BIN:-/usr/local/bin/snell-server}"
+SNELL_CONFIG_DIR="${SNELL_CONFIG_DIR:-/etc/snell}"
+SNELL_CONFIG="${SNELL_CONFIG:-${SNELL_CONFIG_DIR}/snell-server.conf}"
+SNELL_SERVICE_NAME="${SNELL_SERVICE_NAME:-snell-server}"
+SNELL_SERVICE_FILE="${SNELL_SERVICE_FILE:-/etc/systemd/system/${SNELL_SERVICE_NAME}.service}"
+SNELL_USER="${SNELL_USER:-snell}"
+SNELL_VERSION="v5.0.1"
 CLIENT_DIR="/root/proxy-stack-clients"
 WEB_ROOT="${WEB_ROOT:-/var/www}"
 ACME_ROOT="${ACME_ROOT:-${WEB_ROOT}/certbot}"
@@ -94,6 +101,9 @@ XHTTP_REALITY_PORT="${XHTTP_REALITY_PORT:-8448}"
 ANYTLS_PORT_EXPLICIT=0
 [[ -n "${ANYTLS_PORT:-}" ]] && ANYTLS_PORT_EXPLICIT=1
 ANYTLS_PORT="${ANYTLS_PORT:-8445}"
+SNELL_PORT_EXPLICIT=0
+[[ -n "${SNELL_PORT:-}" ]] && SNELL_PORT_EXPLICIT=1
+SNELL_PORT="${SNELL_PORT:-6160}"
 # XHTTP 客户端复用参数：客户端 YAML 的 reuse-settings 与分享链接的 extra 共用同一组值。
 XHTTP_MAX_CONNECTIONS=1
 XHTTP_H_MAX_REUSABLE_SECS=300
@@ -136,9 +146,13 @@ FORCE_XHTTP_REALITY_KEY_ROTATION="${FORCE_XHTTP_REALITY_KEY_ROTATION:-0}"
 XHTTP_REALITY_ENCRYPTION="${XHTTP_REALITY_ENCRYPTION:-}"
 XHTTP_REALITY_DECRYPTION="${XHTTP_REALITY_DECRYPTION:-}"
 ANYTLS_PASSWORD="${ANYTLS_PASSWORD:-}"
+SNELL_HOST="${SNELL_HOST:-}"
+SNELL_PSK="${SNELL_PSK:-}"
+ROTATE_SNELL_PSK="${ROTATE_SNELL_PSK:-0}"
 XRAY_VERSION="${XRAY_VERSION:-v26.11.9}"
 SING_BOX_VERSION="${SING_BOX_VERSION:-v1.14.6}"
 FORCE_SING_BOX_INSTALL="${FORCE_SING_BOX_INSTALL:-0}"
+FORCE_SNELL_INSTALL="${FORCE_SNELL_INSTALL:-0}"
 REPAIR_EXISTING="${REPAIR_EXISTING:-0}"
 INSTALL_CLI="${INSTALL_CLI:-1}"
 BACKUP_KEEP="${BACKUP_KEEP:-10}"
@@ -159,6 +173,7 @@ TMP_RUNTIME=""
 NEW_STATE_FILE=""
 NEW_CERT_COUNT=0
 INSTALL_TX_ACTIVE=0
+INSTALL_TX_KIND="stack"
 INSTALL_COMMITTED=0
 
 info() {
@@ -184,9 +199,10 @@ fi
 
 usage() {
   cat <<'USAGE'
-在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY、XHTTP + REALITY 和 AnyTLS。
+在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY、XHTTP + REALITY、AnyTLS 和 Snell。
 各节点使用不同域名和独立证书，并通过 Nginx stream 按 SNI 共用公网 443。
 AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落。
+Snell 使用官方 v5.0.1 服务端，监听独立端口，不走 Nginx 443 SNI 分流。
 
 交互安装：
   sudo bash deploy-nginx-proxy-stack.sh
@@ -215,6 +231,10 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   sudo bash deploy-nginx-proxy-stack.sh install --mode anytls \
     --anytls-domain a.example.com
 
+  sudo bash deploy-nginx-proxy-stack.sh install --mode snell \
+    --snell-host 203.0.113.10 \
+    --snell-port 6160
+
 查看健康状态：
   sudo bash deploy-nginx-proxy-stack.sh status
 
@@ -239,7 +259,8 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
 
 参数：
   --format clash|surge|uri|json|list
-  --mode all|xhttp|reality|xhttp-reality|anytls
+  --mode all|xhttp|reality|xhttp-reality|anytls|snell
+  all 不包含 Snell，Snell 需要显式指定 --mode snell
   --xhttp-domain DOMAIN
   --reality-domain DOMAIN
   --xhttp-reality-domain DOMAIN
@@ -269,6 +290,14 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   显式轮换已有 XHTTP + REALITY 节点的 VLESS Encryption 密钥
   --reality-port PORT
   --anytls-port PORT
+  --snell-host HOST
+  Snell 客户端连接的服务器 IPv4 或域名
+  --snell-port PORT
+  Snell 服务端 TCP/UDP 监听端口，默认 6160
+  --snell-psk PSK
+  Snell 预共享密钥；留空时自动生成 64 位十六进制随机密钥
+  --rotate-snell-psk
+  显式轮换已有 Snell 节点的预共享密钥
   --https-port PORT
   --repair-existing
   额外重检并修复 state 中已有的其它协议；默认只处理本次 --mode
@@ -289,6 +318,7 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   FORCE_SITE_REWRITE=0|1
   FORCE_XRAY_INSTALL=0|1
   FORCE_SING_BOX_INSTALL=0|1
+  FORCE_SNELL_INSTALL=0|1
   REPAIR_EXISTING=0|1
   INSTALL_CLI=0|1
   FORCE_XHTTP_KEY_ROTATION=0|1
@@ -302,6 +332,10 @@ AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落�
   STATIC_SITE_SOURCE_ROOT=/srv/proxy-sites
   STATIC_SITE_SEED=（可选，固定静态站随机种子；默认每次重建自动随机）
   ANYTLS_PASSWORD
+  SNELL_HOST
+  SNELL_PORT=6160
+  SNELL_PSK
+  ROTATE_SNELL_PSK=0|1
   XHTTP_REALITY_DOMAIN
   XHTTP_REALITY_UUID
   XHTTP_REALITY_PATH
@@ -372,6 +406,27 @@ validate_domain() {
   local domain="$1"
   [[ ${#domain} -le 253 ]] || return 1
   [[ "${domain}" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]]
+}
+
+validate_snell_host() {
+  local host="$1" octet
+  local -a octets
+  [[ -n "${host}" && ${#host} -le 253 ]] || return 1
+  validate_domain "${host}" && return 0
+  if [[ "${host}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    IFS=. read -r -a octets <<<"${host}"
+    ((${#octets[@]} == 4)) || return 1
+    for octet in "${octets[@]}"; do
+      [[ "${octet}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
+      ((octet <= 255)) || return 1
+    done
+    return 0
+  fi
+  [[ "${host}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
+}
+
+validate_snell_psk() {
+  [[ "$1" =~ ^[A-Za-z0-9._~!@%+=:-]{12,255}$ ]]
 }
 
 normalize_xhttp_path() {
@@ -478,6 +533,9 @@ validate_ports() {
   if install_uses_protocol anytls; then
     port_specs+=("AnyTLS:$(state_port_or_default anytls "${ANYTLS_PORT}")")
   fi
+  if state_has_node snell; then
+    port_specs+=("Snell:$(state_port_or_default snell "${SNELL_PORT}")")
+  fi
 
   local spec label port
   local seen_ports=" "
@@ -569,6 +627,15 @@ validate_flags() {
   fi
   validate_xhttp_mode "${XHTTP_MODE}" || die "XHTTP_MODE 只能是 packet-up、stream-up 或 auto。"
   validate_xhttp_mode "${XHTTP_REALITY_MODE}" || die "XHTTP_REALITY_MODE 只能是 packet-up、stream-up 或 auto。"
+  [[ -z "${SNELL_HOST}" ]] || validate_snell_host "${SNELL_HOST}" \
+    || die "SNELL_HOST 必须是有效的 IPv4 或域名：${SNELL_HOST}"
+  validate_port "${SNELL_PORT}" || die "SNELL_PORT 必须是 1024-65535 之间的端口。"
+  [[ -z "${SNELL_PSK}" ]] || validate_snell_psk "${SNELL_PSK}" \
+    || die "SNELL_PSK 长度必须为 12-255，且只能包含字母、数字和 ._~!@%+=:-。"
+  [[ "${ROTATE_SNELL_PSK}" == "0" || "${ROTATE_SNELL_PSK}" == "1" ]] \
+    || die "ROTATE_SNELL_PSK 只能是 0 或 1。"
+  [[ "${FORCE_SNELL_INSTALL}" == "0" || "${FORCE_SNELL_INSTALL}" == "1" ]] \
+    || die "FORCE_SNELL_INSTALL 只能是 0 或 1。"
   [[ "${XRAY_VERSION}" == "latest" || "${XRAY_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || die "XRAY_VERSION 必须是 latest 或 x.y.z / vx.y.z。"
   [[ "${SING_BOX_VERSION}" == "latest" || "${SING_BOX_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
@@ -691,6 +758,26 @@ parse_args() {
         ANYTLS_PORT_EXPLICIT=1
         shift 2
         ;;
+      --snell-host)
+        (($# >= 2)) || die "--snell-host 缺少参数。"
+        SNELL_HOST="$2"
+        shift 2
+        ;;
+      --snell-port)
+        (($# >= 2)) || die "--snell-port 缺少参数。"
+        SNELL_PORT="$2"
+        SNELL_PORT_EXPLICIT=1
+        shift 2
+        ;;
+      --snell-psk)
+        (($# >= 2)) || die "--snell-psk 缺少参数。"
+        SNELL_PSK="$2"
+        shift 2
+        ;;
+      --rotate-snell-psk)
+        ROTATE_SNELL_PSK=1
+        shift
+        ;;
       --https-port)
         (($# >= 2)) || die "--https-port 缺少参数。"
         NGINX_HTTPS_PORT="$2"
@@ -810,7 +897,7 @@ init_state() {
       --argjson port "${NGINX_HTTPS_PORT}" \
       --argjson fallback_port "${NGINX_HTTPS_FALLBACK_PORT}" \
       --argjson relay_port "${ANYTLS_RELAY_PORT}" \
-      '{version: 2, https_port: $port, https_fallback_port: $fallback_port, anytls_relay_port: $relay_port, xhttp: null, reality: null, xhttp_reality: null, anytls: null}' >"${tmp}"
+      '{version: 2, https_port: $port, https_fallback_port: $fallback_port, anytls_relay_port: $relay_port, xhttp: null, reality: null, xhttp_reality: null, anytls: null, snell: null}' >"${tmp}"
     chmod 0600 "${tmp}"
     mv -f "${tmp}" "${STATE_FILE}"
   fi
@@ -852,7 +939,8 @@ init_state() {
     '.version = $version
       | .https_port = $https_port
       | .https_fallback_port = $fallback_port
-      | .anytls_relay_port = $relay_port' \
+      | .anytls_relay_port = $relay_port
+      | .snell = (.snell // null)' \
     "${NEW_STATE_FILE}" >"${tmp}"
   chmod 0600 "${tmp}"
   mv -f "${tmp}" "${NEW_STATE_FILE}"
@@ -884,19 +972,21 @@ choose_interactive_mode() {
   2. 部署 REALITY
   3. 部署 AnyTLS
   4. 部署 XHTTP + REALITY
-  5. 部署全部协议
-  6. 查看当前状态
-  7. 退出
+  5. 部署 Snell v5
+  6. 部署全部 Nginx 协议
+  7. 查看当前状态
+  8. 退出
 MENU
-  read -r -p "请输入选项 [1-7]: " choice
+  read -r -p "请输入选项 [1-8]: " choice
   case "${choice}" in
     1) MODE="xhttp" ;;
     2) MODE="reality" ;;
     3) MODE="anytls" ;;
     4) MODE="xhttp-reality" ;;
-    5) MODE="all" ;;
-    6) status; exit 0 ;;
-    7) exit 0 ;;
+    5) MODE="snell" ;;
+    6) MODE="all" ;;
+    7) status; exit 0 ;;
+    8) exit 0 ;;
     *) die "无效选项：${choice}" ;;
   esac
 }
@@ -1099,6 +1189,23 @@ resolve_domains() {
   fi
 }
 
+resolve_snell_host() {
+  local existing_host input
+  existing_host="$(state_value snell host)"
+  if [[ -z "${SNELL_HOST}" ]]; then
+    if [[ -n "${existing_host}" ]]; then
+      SNELL_HOST="${existing_host}"
+    elif [[ "${INTERACTIVE}" == "1" && -t 0 ]]; then
+      read -r -p "Snell 客户端连接地址（服务器公网 IPv4 或域名）: " input
+      SNELL_HOST="${input}"
+    else
+      die "安装 Snell 时必须提供 --snell-host。"
+    fi
+  fi
+  validate_snell_host "${SNELL_HOST}" \
+    || die "Snell 服务器地址格式不合法：${SNELL_HOST}"
+}
+
 install_dependencies() {
   info "安装系统依赖"
   apt-get update -y
@@ -1132,6 +1239,14 @@ install_dependencies() {
     "${ACME_ROOT}/.well-known/acme-challenge"
   install -d -m 0750 /usr/local/etc/xray
   install -d -m 0700 /root/proxy-stack-clients
+}
+
+install_snell_dependencies() {
+  info "安装 Snell 系统依赖"
+  apt-get update -y
+  DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    ca-certificates curl jq unzip openssl iproute2 util-linux
+  install -d -m 0700 "${CLIENT_DIR}"
 }
 
 preflight_environment() {
@@ -1276,13 +1391,65 @@ restore_backup() {
   warn "回滚完成；备份仍保留在 ${BACKUP_DIR}。"
 }
 
+create_snell_backup() {
+  local stamp client
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  install -d -m 0700 "${BACKUP_ROOT}"
+  BACKUP_DIR="$(mktemp -d "${BACKUP_ROOT}/${stamp}.XXXXXX")"
+  install -d -m 0700 "${BACKUP_DIR}/snell"
+  [[ -f "${STATE_FILE}" ]] && cp -a "${STATE_FILE}" "${BACKUP_DIR}/state.json"
+  [[ -f "${SNELL_CONFIG}" ]] && cp -a "${SNELL_CONFIG}" "${BACKUP_DIR}/snell/server.conf"
+  [[ -f "${SNELL_SERVICE_FILE}" ]] && cp -a "${SNELL_SERVICE_FILE}" "${BACKUP_DIR}/snell/snell-server.service"
+  if [[ -d "${CLIENT_DIR}" ]]; then
+    shopt -s nullglob
+    for client in "${CLIENT_DIR}"/snell-*.surge; do
+      cp -a -- "${client}" "${BACKUP_DIR}/snell/"
+    done
+    shopt -u nullglob
+  fi
+  prune_backups
+  info "当前 Snell 配置已备份到 ${BACKUP_DIR}"
+}
+
+restore_snell_backup() {
+  local client
+  warn "Snell 部署失败，正在从 ${BACKUP_DIR} 回滚。"
+  systemctl disable --now "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  restore_file_from_backup "${BACKUP_DIR}/snell/server.conf" "${SNELL_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/snell/snell-server.service" "${SNELL_SERVICE_FILE}"
+  restore_file_from_backup "${BACKUP_DIR}/state.json" "${STATE_FILE}"
+  install -d -m 0700 "${CLIENT_DIR}"
+  shopt -s nullglob
+  for client in "${CLIENT_DIR}"/snell-*.surge; do
+    rm -f -- "${client}"
+  done
+  for client in "${BACKUP_DIR}/snell"/snell-*.surge; do
+    cp -a -- "${client}" "${CLIENT_DIR}/"
+  done
+  shopt -u nullglob
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [[ -f "${STATE_FILE}" ]] && jq -e '.snell != null' "${STATE_FILE}" >/dev/null 2>&1 \
+    && [[ -f "${SNELL_CONFIG}" ]]; then
+    systemctl enable "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl restart "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 \
+      || warn "旧 Snell 服务恢复失败。"
+  else
+    systemctl reset-failed "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  fi
+  warn "Snell 回滚完成；备份仍保留在 ${BACKUP_DIR}。"
+}
+
 watch_install_exit() {
   local rc=$?
   trap - EXIT
   set +e
   cleanup_runtime
   if ((rc != 0 && INSTALL_TX_ACTIVE == 1 && INSTALL_COMMITTED == 0)); then
-    restore_backup
+    if [[ "${INSTALL_TX_KIND}" == "snell" ]]; then
+      restore_snell_backup
+    else
+      restore_backup
+    fi
   fi
   exit "${rc}"
 }
@@ -1366,9 +1533,69 @@ ensure_sing_box_user() {
   ensure_sing_box_cert_dir
 }
 
+ensure_snell_user() {
+  if ! getent group "${SNELL_USER}" >/dev/null 2>&1; then
+    groupadd --system "${SNELL_USER}"
+  fi
+  if ! id -u "${SNELL_USER}" >/dev/null 2>&1; then
+    useradd --system --gid "${SNELL_USER}" --home-dir /nonexistent --shell /usr/sbin/nologin "${SNELL_USER}"
+  fi
+  install -d -m 0750 -o root -g "${SNELL_USER}" "${SNELL_CONFIG_DIR}"
+}
+
 port_is_listening() {
   local port="$1"
   grep -Eq "(^|:)${port}$" < <(ss -lntH 2>/dev/null | awk '{print $4}')
+}
+
+udp_port_is_listening() {
+  local port="$1"
+  grep -Eq "(^|:)${port}$" < <(ss -Hlun 2>/dev/null | awk '{print $4}')
+}
+
+validate_snell_ports() {
+  local existing_port port label other_port
+  existing_port="$(jq -r '.snell.port // empty' "${STATE_FILE}" 2>/dev/null || true)"
+  if [[ -n "${existing_port}" ]]; then
+    if [[ "${SNELL_PORT_EXPLICIT}" == "1" && "${SNELL_PORT}" != "${existing_port}" ]]; then
+      die "Snell 已使用端口 ${existing_port}，不能直接改为 ${SNELL_PORT}；请先卸载后重新安装。"
+    fi
+    port="${existing_port}"
+  else
+    port="${SNELL_PORT}"
+  fi
+  validate_port "${port}" || die "Snell 端口不合法：${port}"
+
+  while IFS=$'\t' read -r label other_port; do
+    [[ -n "${other_port}" ]] || continue
+    if [[ "${other_port}" == "${port}" ]]; then
+      die "Snell 端口 ${port} 与已有 ${label} 端口冲突。"
+    fi
+  done < <(jq -r '
+    [
+      ["HTTPS", .https_port],
+      ["HTTPS 回落", .https_fallback_port],
+      ["AnyTLS relay", .anytls_relay_port],
+      ["XHTTP", .xhttp.port],
+      ["REALITY", .reality.port],
+      ["XHTTP + REALITY", .xhttp_reality.port],
+      ["AnyTLS", .anytls.port]
+    ][] | select(.[1] != null) | @tsv
+  ' "${STATE_FILE}")
+}
+
+check_snell_port_availability() {
+  local port
+  port="$(jq -r '.snell.port // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${port}" ]] || port="${SNELL_PORT}"
+  if port_is_listening "${port}" || udp_port_is_listening "${port}"; then
+    if systemctl is-active --quiet "${SNELL_SERVICE_NAME}.service" 2>/dev/null \
+      && [[ -f "${SNELL_CONFIG}" ]]; then
+      warn "检测到本脚本管理的 Snell 服务正在使用端口 ${port}，继续修复安装。"
+      return 0
+    fi
+    die "Snell 端口 ${port}（TCP 或 UDP）已被其它服务占用。"
+  fi
 }
 
 check_port_availability() {
@@ -1438,6 +1665,10 @@ xray_installed_version() {
 
 sing_box_installed_version() {
   sing-box version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
+}
+
+snell_installed_version() {
+  "${SNELL_BIN}" --version 2>&1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true
 }
 
 release_tag() {
@@ -1561,6 +1792,47 @@ install_sing_box_binary() {
   sing_box_bin="$(find "${unpack_dir}" -type f -name sing-box -perm -111 | head -n 1)"
   [[ -n "${sing_box_bin}" ]] || die "sing-box 压缩包中没有找到可执行文件。"
   install -m 0755 "${sing_box_bin}" "${SING_BOX_BIN}"
+}
+
+install_snell_binary() {
+  local required_version="${SNELL_VERSION#v}"
+  local installed_version=""
+  if [[ -x "${SNELL_BIN}" && "${FORCE_SNELL_INSTALL}" != "1" ]]; then
+    installed_version="$(snell_installed_version)"
+    if [[ "${installed_version}" == "${required_version}" ]]; then
+      info "复用现有 Snell：${SNELL_VERSION}"
+      return
+    fi
+    warn "现有 Snell ${installed_version:-unknown} 不是要求的 ${SNELL_VERSION}，将安装固定版本。"
+  fi
+
+  local arch asset_url expected_sha zip_path unpack_dir snell_bin
+  case "$(uname -m)" in
+    x86_64|amd64)
+      arch="amd64"
+      expected_sha="9bea1c2b9e35b73b31634856c04d18c393072b9e5dcde6a32781d8b8f908c539"
+      ;;
+    aarch64|arm64)
+      arch="aarch64"
+      expected_sha="2f178bf5ac468ce1a130454efa40a0603fbbe4e47ecc4880a989f4abc7f824cf"
+      ;;
+    *) die "Snell 不支持当前 CPU 架构：$(uname -m)" ;;
+  esac
+
+  asset_url="https://dl.nssurge.com/snell/snell-server-${SNELL_VERSION}-linux-${arch}.zip"
+  zip_path="${TMP_RUNTIME}/snell-server.zip"
+  info "下载并校验 Snell ${SNELL_VERSION}"
+  curl -fL --retry 3 --connect-timeout 15 -o "${zip_path}" "${asset_url}" \
+    || die "Snell 服务端下载失败。"
+  printf '%s  %s\n' "${expected_sha}" "${zip_path}" | sha256sum -c - >/dev/null \
+    || die "Snell 服务端 SHA-256 校验失败。"
+
+  unpack_dir="${TMP_RUNTIME}/snell-unpack"
+  install -d -m 0700 "${unpack_dir}"
+  unzip -q "${zip_path}" -d "${unpack_dir}"
+  snell_bin="$(find "${unpack_dir}" -type f -name snell-server -perm -111 | head -n 1)"
+  [[ -n "${snell_bin}" ]] || die "Snell 压缩包中没有找到 snell-server。"
+  install -m 0755 "${snell_bin}" "${SNELL_BIN}"
 }
 
 certificate_is_usable() {
@@ -2126,6 +2398,47 @@ prepare_anytls_node() {
     --argjson port "${port}" \
     '{domain:$domain, password:$password, node_name:$node_name, port:$port, site_variant:3}')"
   set_new_state_node "anytls" "${node_json}"
+}
+
+prepare_snell_node() {
+  local existing existing_host existing_port existing_psk existing_name
+  local host port psk node_name node_json
+  existing="$(jq -c '.snell // null' "${NEW_STATE_FILE}")"
+  existing_host="$(jq -r 'if . == null then empty else .host // empty end' <<<"${existing}")"
+  existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
+  existing_psk="$(jq -r 'if . == null then empty else .psk // empty end' <<<"${existing}")"
+  existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
+
+  host="${SNELL_HOST:-${existing_host}}"
+  validate_snell_host "${host}" || die "Snell 服务器地址格式不合法：${host}"
+
+  if [[ "${existing_port}" != "0" && "${SNELL_PORT_EXPLICIT}" == "1" && "${SNELL_PORT}" != "${existing_port}" ]]; then
+    die "Snell 已使用端口 ${existing_port}，不能直接改为 ${SNELL_PORT}；请先卸载后重新安装。"
+  fi
+  port="${SNELL_PORT}"
+  if [[ "${existing_port}" != "0" ]]; then
+    port="${existing_port}"
+  fi
+  validate_port "${port}" || die "Snell 端口不合法：${port}"
+
+  if [[ -n "${existing_psk}" && "${ROTATE_SNELL_PSK}" != "1" ]]; then
+    if [[ -n "${SNELL_PSK}" && "${SNELL_PSK}" != "${existing_psk}" ]]; then
+      die "Snell 已存在，不能直接更改 PSK；如需轮换请传入 --rotate-snell-psk。"
+    fi
+    psk="${existing_psk}"
+  else
+    psk="${SNELL_PSK:-$(openssl rand -hex 32)}"
+  fi
+  validate_snell_psk "${psk}" || die "Snell PSK 长度必须为 12-255，且只能包含字母、数字和 ._~!@%+=:-。"
+
+  node_name="${existing_name:-SNELL-${host}}"
+  node_json="$(jq -n \
+    --arg host "${host}" \
+    --arg node_name "${node_name}" \
+    --arg psk "${psk}" \
+    --argjson port "${port}" \
+    '{host:$host, node_name:$node_name, port:$port, psk:$psk, version:5}')"
+  set_new_state_node "snell" "${node_json}"
 }
 
 render_xhttp_nginx() {
@@ -2702,6 +3015,95 @@ write_anytls_client() {
   mv -f "${tmp}" "${uri_file}"
 }
 
+render_snell_config() {
+  local node port psk
+  node="$(jq -c '.snell // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  port="$(jq -r '.port' <<<"${node}")"
+  psk="$(jq -r '.psk' <<<"${node}")"
+  validate_port "${port}" || die "Snell 状态中的端口不合法：${port}"
+  validate_snell_psk "${psk}" || die "Snell 状态中的 PSK 格式不合法。"
+  cat <<SNELL_CONFIG
+[snell-server]
+listen = 0.0.0.0:${port}
+ipv6 = true
+psk = ${psk}
+SNELL_CONFIG
+}
+
+render_snell_surge_line() {
+  local node host port node_name psk version
+  node="$(jq -c '.snell // empty' "${NEW_STATE_FILE}" 2>/dev/null || true)"
+  if [[ -z "${node}" && -f "${STATE_FILE}" && "${STATE_FILE}" != "${NEW_STATE_FILE}" ]]; then
+    node="$(jq -c '.snell // empty' "${STATE_FILE}" 2>/dev/null || true)"
+  fi
+  [[ -n "${node}" ]] || return 0
+  host="$(jq -r '.host // empty' <<<"${node}")"
+  port="$(jq -r '.port' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  psk="$(jq -r '.psk' <<<"${node}")"
+  version="$(jq -r '.version // 5' <<<"${node}")"
+  validate_snell_host "${host}" || die "Snell 状态中的服务器地址不合法：${host}"
+  validate_port "${port}" || die "Snell 状态中的端口不合法：${port}"
+  validate_snell_psk "${psk}" || die "Snell 状态中的 PSK 格式不合法。"
+  printf '%s = snell, %s, %s, psk=%s, version=%s\n' \
+    "${node_name}" "${host}" "${port}" "${psk}" "${version}"
+}
+
+write_snell_config() {
+  local tmp
+  tmp="$(mktemp "${SNELL_CONFIG_DIR}/.snell-server.XXXXXX")"
+  render_snell_config >"${tmp}"
+  chown "root:${SNELL_USER}" "${tmp}"
+  chmod 0640 "${tmp}"
+  mv -f "${tmp}" "${SNELL_CONFIG}"
+}
+
+write_snell_service() {
+  local service_dir tmp
+  service_dir="${SNELL_SERVICE_FILE%/*}"
+  install -d -m 0755 "${service_dir}"
+  tmp="$(mktemp "${service_dir}/.snell-server.XXXXXX")"
+  cat >"${tmp}" <<SNELL_SERVICE
+[Unit]
+Description=Snell v5 proxy server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${SNELL_USER}
+Group=${SNELL_USER}
+ExecStart=${SNELL_BIN} -c ${SNELL_CONFIG}
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+SNELL_SERVICE
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${SNELL_SERVICE_FILE}"
+}
+
+write_snell_client() {
+  local node host file tmp
+  node="$(jq -c '.snell // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  host="$(jq -r '.host' <<<"${node}")"
+  validate_snell_host "${host}" || die "Snell 状态中的服务器地址不合法：${host}"
+  file="${CLIENT_DIR}/snell-${host}.surge"
+  tmp="$(mktemp "${CLIENT_DIR}/.snell-client.XXXXXX")"
+  {
+    printf '[Proxy]\n'
+    render_snell_surge_line
+  } >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
+}
+
 xhttp_extra_json() {
   jq -cn \
     --argjson max_connections "${XHTTP_MAX_CONNECTIONS}" \
@@ -2991,6 +3393,19 @@ deploy_state_nodes() {
     write_sing_box_service
     write_anytls_client
   fi
+}
+
+deploy_snell_node() {
+  jq -e '.snell != null' "${NEW_STATE_FILE}" >/dev/null \
+    || die "状态文件中没有可部署的 Snell 节点。"
+  write_snell_config
+  write_snell_service
+  write_snell_client
+  systemctl daemon-reload
+  systemctl enable "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1
+  systemctl restart "${SNELL_SERVICE_NAME}.service"
+  systemctl is-active --quiet "${SNELL_SERVICE_NAME}.service" \
+    || die "Snell 未能正常运行，请检查 journalctl -u ${SNELL_SERVICE_NAME}。"
 }
 
 build_xray_config_json() {
@@ -3345,7 +3760,7 @@ activate_services() {
 show_nodes() {
   require_root
   if [[ ! -f "${STATE_FILE}" ]]; then
-    echo "尚未部署 XHTTP、REALITY、XHTTP + REALITY 或 AnyTLS。"
+    echo "尚未部署 XHTTP、REALITY、XHTTP + REALITY、AnyTLS 或 Snell。"
     return
   fi
   command -v jq >/dev/null 2>&1 || die "未安装 jq，无法读取状态文件。"
@@ -3513,9 +3928,32 @@ show_nodes() {
     echo "未安装"
   fi
 
+  if jq -e '.snell != null' "${STATE_FILE}" >/dev/null; then
+    local snell_host snell_port snell_name snell_psk snell_version
+    snell_host="$(jq -r '.snell.host' "${STATE_FILE}")"
+    snell_port="$(jq -r '.snell.port' "${STATE_FILE}")"
+    snell_name="$(jq -r '.snell.node_name' "${STATE_FILE}")"
+    snell_psk="$(jq -r '.snell.psk' "${STATE_FILE}")"
+    snell_version="$(jq -r '.snell.version // 5' "${STATE_FILE}")"
+
+    echo
+    echo "---------- SNELL ----------"
+    echo "名称:          ${snell_name}"
+    echo "服务器:        ${snell_host}:${snell_port}"
+    echo "协议:          Snell v${snell_version}"
+    echo "PSK:           $(display_secret "${snell_psk}")"
+    echo "客户端配置:    ${CLIENT_DIR}/snell-${snell_host}.surge"
+    echo "协议说明:      TCP 代理，UDP relay/QUIC Proxy Mode 使用同端口 UDP"
+  else
+    echo
+    echo "---------- SNELL ----------"
+    echo "未安装"
+  fi
+
   echo
   echo "服务状态:      xray-proxy-stack=$(systemctl is-active "${XRAY_SERVICE_NAME}.service" 2>/dev/null || true)"
   echo "               sing-box-anytls=$(systemctl is-active "${SING_BOX_SERVICE_NAME}.service" 2>/dev/null || true)"
+  echo "               snell-server=$(systemctl is-active "${SNELL_SERVICE_NAME}.service" 2>/dev/null || true)"
   echo "=============================================="
 }
 
@@ -3629,6 +4067,9 @@ export_surge_content() {
     printf '%s = anytls, %s, 443, password=%s, sni=%s, client-fingerprint=chrome\n' \
       "${node_name}" "${domain}" "${password}" "${domain}"
   fi
+  if jq -e '.snell != null' "${STATE_FILE}" >/dev/null; then
+    render_snell_surge_line
+  fi
 }
 
 export_uri_content() {
@@ -3681,6 +4122,14 @@ export_json_content() {
       domain: .anytls.domain,
       port: 443,
       password: .anytls.password
+    } end),
+    snell: (if .snell == null then null else {
+      name: .snell.node_name,
+      protocol: "snell",
+      host: .snell.host,
+      port: .snell.port,
+      psk: .snell.psk,
+      version: (.snell.version // 5)
     } end)
   }' "${STATE_FILE}"
 }
@@ -3784,15 +4233,35 @@ show_doctor() {
   require_root
   local tmpdir domain state_https_port state_fallback_port state_relay_port
   local state_xhttp_port state_reality_port state_xhttp_reality_port state_anytls_port
+  local doctor_stack=1 doctor_snell=0 snell_host snell_port snell_psk snell_version
   tmpdir="$(mktemp -d)"
   DOCTOR_FAILED=0
   DOCTOR_WARNED=0
 
   echo "================ Proxy Stack Doctor ================"
+  if [[ -f "${STATE_FILE}" ]] && jq -e '.' "${STATE_FILE}" >/dev/null 2>&1; then
+    if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null or .anytls != null' \
+      "${STATE_FILE}" >/dev/null; then
+      doctor_stack=1
+    else
+      doctor_stack=0
+    fi
+    if jq -e '.snell != null' "${STATE_FILE}" >/dev/null; then
+      doctor_snell=1
+    fi
+  fi
   local cmd
-  for cmd in jq openssl curl nginx systemctl certbot; do
+  for cmd in jq openssl systemctl; do
     doctor_command "${cmd}"
   done
+  if ((doctor_stack == 1)); then
+    for cmd in curl nginx certbot; do
+      doctor_command "${cmd}"
+    done
+  fi
+  if ((doctor_snell == 1)); then
+    doctor_command ss
+  fi
 
   if [[ ! -f "${STATE_FILE}" ]]; then
     doctor_fail "状态文件不存在：${STATE_FILE}"
@@ -3834,14 +4303,28 @@ show_doctor() {
         doctor_fail "XHTTP + REALITY 上行模式不合法：${state_mode}"
       fi
     fi
+    if jq -e '.snell != null' "${STATE_FILE}" >/dev/null; then
+      snell_host="$(jq -r '.snell.host // empty' "${STATE_FILE}")"
+      snell_port="$(jq -r '.snell.port // empty' "${STATE_FILE}")"
+      snell_psk="$(jq -r '.snell.psk // empty' "${STATE_FILE}")"
+      snell_version="$(jq -r '.snell.version // 5' "${STATE_FILE}")"
+      if validate_snell_host "${snell_host}" && validate_port "${snell_port}" \
+        && validate_snell_psk "${snell_psk}" && [[ "${snell_version}" == "5" ]]; then
+        doctor_ok "Snell 状态有效：v${snell_version} ${snell_host}:${snell_port}"
+      else
+        doctor_fail "Snell 状态不合法。"
+      fi
+    fi
   fi
 
   if [[ "${DOCTOR_FAILED}" -eq 0 ]]; then
-    if nginx -t >"${tmpdir}/nginx.log" 2>&1; then
-      doctor_ok "Nginx 配置校验通过"
-    else
-      doctor_fail "Nginx 配置校验失败"
-      sed 's/^/       /' "${tmpdir}/nginx.log" >&2
+    if ((doctor_stack == 1)); then
+      if nginx -t >"${tmpdir}/nginx.log" 2>&1; then
+        doctor_ok "Nginx 配置校验通过"
+      else
+        doctor_fail "Nginx 配置校验失败"
+        sed 's/^/       /' "${tmpdir}/nginx.log" >&2
+      fi
     fi
 
     if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
@@ -3872,27 +4355,63 @@ show_doctor() {
       fi
     fi
 
-    if systemctl is-active --quiet nginx; then
-      doctor_ok "Nginx 服务运行中"
-    else
-      doctor_fail "Nginx 服务未运行"
+    if jq -e '.snell != null' "${STATE_FILE}" >/dev/null; then
+      if [[ -x "${SNELL_BIN}" ]]; then
+        snell_version="$(snell_installed_version)"
+        if [[ "${snell_version}" == "5.0.1" ]]; then
+          doctor_ok "Snell 二进制版本：v${snell_version}"
+        else
+          doctor_fail "Snell 二进制版本不符合要求：${snell_version:-unknown}"
+        fi
+      else
+        doctor_fail "Snell 二进制不存在：${SNELL_BIN}"
+      fi
+      if [[ -f "${SNELL_CONFIG}" ]] && grep -Fq '[snell-server]' "${SNELL_CONFIG}" \
+        && grep -Fq "listen = 0.0.0.0:${snell_port}" "${SNELL_CONFIG}" \
+        && grep -Fq "psk = ${snell_psk}" "${SNELL_CONFIG}"; then
+        doctor_ok "Snell 配置与状态一致"
+      else
+        doctor_fail "Snell 配置缺失或与状态不一致：${SNELL_CONFIG}"
+      fi
+      if systemctl is-active --quiet "${SNELL_SERVICE_NAME}.service"; then
+        doctor_ok "Snell 服务运行中"
+      else
+        doctor_fail "Snell 服务未运行"
+      fi
+      if port_is_listening "${snell_port}"; then
+        doctor_ok "Snell TCP 端口监听正常：${snell_port}"
+      else
+        doctor_fail "Snell TCP 端口未监听：${snell_port}"
+      fi
+      if udp_port_is_listening "${snell_port}"; then
+        doctor_ok "Snell UDP 端口监听正常：${snell_port}"
+      else
+        doctor_fail "Snell UDP 端口未监听：${snell_port}"
+      fi
     fi
 
-    local port
-    for port in 80 443; do
-      if port_is_listening "${port}"; then
-        doctor_ok "公网端口监听正常：${port}"
+    if ((doctor_stack == 1)); then
+      if systemctl is-active --quiet nginx; then
+        doctor_ok "Nginx 服务运行中"
       else
-        doctor_fail "公网端口未监听：${port}"
+        doctor_fail "Nginx 服务未运行"
       fi
-    done
-    if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null or .anytls != null' "${STATE_FILE}" >/dev/null; then
-      if port_is_listening "${state_https_port}"; then
-        doctor_ok "默认 HTTPS 伪装站端口监听正常：${state_https_port}"
-      else
-        doctor_fail "默认 HTTPS 伪装站端口未监听：${state_https_port}"
+
+      local port
+      for port in 80 443; do
+        if port_is_listening "${port}"; then
+          doctor_ok "公网端口监听正常：${port}"
+        else
+          doctor_fail "公网端口未监听：${port}"
+        fi
+      done
+      if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null or .anytls != null' "${STATE_FILE}" >/dev/null; then
+        if port_is_listening "${state_https_port}"; then
+          doctor_ok "默认 HTTPS 伪装站端口监听正常：${state_https_port}"
+        else
+          doctor_fail "默认 HTTPS 伪装站端口未监听：${state_https_port}"
+        fi
       fi
-    fi
     if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null' "${STATE_FILE}" >/dev/null; then
       if port_is_listening "${state_fallback_port}"; then
         doctor_ok "HTTPS 回落后端端口监听正常：${state_fallback_port}"
@@ -3971,10 +4490,11 @@ show_doctor() {
       ][] | @tsv
     ' "${STATE_FILE}")
 
-    if systemctl is-active --quiet certbot.timer; then
-      doctor_ok "certbot.timer 运行中"
-    else
-      doctor_fail "certbot.timer 未运行"
+      if systemctl is-active --quiet certbot.timer; then
+        doctor_ok "certbot.timer 运行中"
+      else
+        doctor_fail "certbot.timer 未运行"
+      fi
     fi
 
     local disk_usage
@@ -4004,7 +4524,7 @@ show_doctor() {
 show_status() {
   require_root
   if [[ ! -f "${STATE_FILE}" ]]; then
-    echo "尚未部署 XHTTP、REALITY、XHTTP + REALITY 或 AnyTLS。"
+    echo "尚未部署 XHTTP、REALITY、XHTTP + REALITY、AnyTLS 或 Snell。"
     return
   fi
   command -v jq >/dev/null 2>&1 || die "未安装 jq，无法读取状态文件。"
@@ -4025,7 +4545,10 @@ show_status() {
     else "XHTTP + REALITY\n  未安装" end,
     if .anytls != null then
       "ANYTLS\n  域名: \(.anytls.domain)\n  密码: \(secret(.anytls.password))\n  内部端口: \(.anytls.port)"
-    else "ANYTLS\n  未安装" end
+    else "ANYTLS\n  未安装" end,
+    if .snell != null then
+      "SNELL\n  服务器: \(.snell.host):\(.snell.port)\n  协议版本: v\(.snell.version // 5)\n  PSK: \(secret(.snell.psk))"
+    else "SNELL\n  未安装" end
   ' "${STATE_FILE}"
 
   echo
@@ -4033,6 +4556,7 @@ show_status() {
   printf 'nginx: %s\n' "$(systemctl is-active nginx 2>/dev/null || true)"
   printf '%s: %s\n' "${XRAY_SERVICE_NAME}" "$(systemctl is-active "${XRAY_SERVICE_NAME}.service" 2>/dev/null || true)"
   printf '%s: %s\n' "${SING_BOX_SERVICE_NAME}" "$(systemctl is-active "${SING_BOX_SERVICE_NAME}.service" 2>/dev/null || true)"
+  printf '%s: %s\n' "${SNELL_SERVICE_NAME}" "$(systemctl is-active "${SNELL_SERVICE_NAME}.service" 2>/dev/null || true)"
   printf 'certbot.timer: %s\n' "$(systemctl is-active certbot.timer 2>/dev/null || true)"
 
   local domain
@@ -4050,7 +4574,7 @@ show_status() {
     local port port_regex
     while IFS= read -r port; do
       [[ -n "${port}" ]] && ports+=("${port}")
-    done < <(jq -r '[.https_port, .https_fallback_port, .anytls_relay_port, .xhttp.port, .reality.port, .xhttp_reality.port, .anytls.port][] | select(. != null) | tostring' "${STATE_FILE}")
+    done < <(jq -r '[.https_port, .https_fallback_port, .anytls_relay_port, .xhttp.port, .reality.port, .xhttp_reality.port, .anytls.port, .snell.port][] | select(. != null) | tostring' "${STATE_FILE}")
     port_regex="$(printf '%s\n' "${ports[@]}" | sort -u | paste -sd '|' -)"
     ss -lntp | awk -v ports="${port_regex}" 'NR == 1 || $4 ~ ":(" ports ")$"'
   fi
@@ -4106,6 +4630,13 @@ print_install_summary() {
     echo "AnyTLS 客户端:   ${CLIENT_DIR}/anytls-${anytls_domain}.yaml"
     echo "AnyTLS URI:      ${CLIENT_DIR}/anytls-${anytls_domain}.uri"
   fi
+  local snell_host snell_port
+  snell_host="$(jq -r '.snell.host // empty' "${STATE_FILE}")"
+  snell_port="$(jq -r '.snell.port // empty' "${STATE_FILE}")"
+  if [[ -n "${snell_host}" ]]; then
+    echo "Snell 服务器:    ${snell_host}:${snell_port}"
+    echo "Snell 客户端:    ${CLIENT_DIR}/snell-${snell_host}.surge"
+  fi
   echo "公网监听:        Nginx stream :443"
   if [[ -n "${xhttp_domain}${reality_domain}${xhttp_reality_domain}" ]]; then
     echo "内部 HTTPS:      127.0.0.1:${NGINX_HTTPS_PORT}"
@@ -4125,6 +4656,49 @@ print_install_summary() {
   echo "健康检查: sudo ${CLI_NAME} doctor"
   echo "补齐其它协议:   再次运行本脚本并选择安装方式"
   echo "=========================================="
+}
+
+print_snell_install_summary() {
+  local host port
+  host="$(jq -r '.snell.host' "${STATE_FILE}")"
+  port="$(jq -r '.snell.port' "${STATE_FILE}")"
+  echo
+  echo "================ Snell 部署完成 ================"
+  echo "协议版本:        Snell v5"
+  echo "服务器地址:      ${host}:${port}"
+  echo "客户端配置:      ${CLIENT_DIR}/snell-${host}.surge"
+  echo "服务:            ${SNELL_SERVICE_NAME}.service"
+  echo "防火墙放行:      ${port}/TCP、${port}/UDP"
+  echo "查看凭据:        sudo ${CLI_NAME} nodes --show-secrets"
+  echo "配置备份:        ${BACKUP_DIR}"
+  echo "================================================"
+}
+
+run_snell_install() {
+  install_snell_dependencies
+  init_state
+  validate_snell_ports
+  resolve_snell_host
+  prepare_snell_node
+  check_snell_port_availability
+  create_snell_backup
+  INSTALL_TX_ACTIVE=1
+  INSTALL_TX_KIND="snell"
+  TMP_RUNTIME="$(mktemp -d)"
+
+  install_snell_binary
+  ensure_snell_user
+  deploy_snell_node
+  install -m 0600 "${NEW_STATE_FILE}" "${STATE_FILE}"
+  INSTALL_COMMITTED=1
+
+  if [[ "${INSTALL_CLI}" == "1" ]]; then
+    if ! install_shortcut; then
+      warn "proxy-stack 快捷命令安装失败，但 Snell 部署已完成。"
+    fi
+  fi
+
+  print_snell_install_summary
 }
 
 cleanup_runtime() {
@@ -4178,19 +4752,23 @@ main() {
       INTERACTIVE=1
       choose_interactive_mode
     else
-      die "非交互运行必须提供 --mode all|xhttp|reality|xhttp-reality|anytls。"
+      die "非交互运行必须提供 --mode all|xhttp|reality|xhttp-reality|anytls|snell。"
     fi
   elif [[ "${ACTION}" == "install" && -t 0 ]]; then
     INTERACTIVE=1
   fi
 
   case "${MODE}" in
-    all|xhttp|reality|xhttp-reality|anytls)
+    all|xhttp|reality|xhttp-reality|anytls|snell)
       ;;
     *)
-      die "--mode 只能是 all、xhttp、reality、xhttp-reality 或 anytls。"
+      die "--mode 只能是 all、xhttp、reality、xhttp-reality、anytls 或 snell。"
       ;;
   esac
+  if [[ "${MODE}" == "snell" ]]; then
+    run_snell_install
+    return
+  fi
   validate_ports
 
   preflight_environment
