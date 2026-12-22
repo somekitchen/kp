@@ -32,11 +32,11 @@ sudo bash /usr/local/lib/kp/scripts/uninstall-web-panel.sh --yes --purge
 
 - 概览：Nginx、Xray、sing-box、Certbot 服务状态，证书剩余天数，节点列表，BBR 与系统资源占用。
 - 部署向导：协议多选、域名配置、VLESS Encryption 开关、XHTTP 上行模式选择（`packet-up` / `stream-up` / `auto`）、执行进度与日志。
-- 节点管理：凭据脱敏显示、复制 URI、下载 YAML，以及 XHTTP / XHTTP + REALITY 的上行模式切换。
-- 配置导出：节点列表（URI）、Clash/Mihomo、Surge、JSON 预览与下载。
+- 节点管理：凭据脱敏显示、复制 URI 或 Snell 配置、下载 YAML，以及 XHTTP / XHTTP + REALITY 的上行模式切换。
+- 配置导出：节点列表（URI + Snell）、Clash/Mihomo、Surge、JSON 预览与下载。
 - 运行日志与系统设置：任务日志、健康检查、BBR 调优、卸载全部节点。
 
-当前 Web 面板尚未接入 Snell v5；Snell 的安装、状态查看和卸载请使用 `kp install snell`、`kp doctor`、`kp uninstall snell` 等 CLI 命令。面板中的 Surge/JSON 导出通过 `kp export` 获取数据，会包含已部署的 Snell 节点。
+当前 Web 面板尚未支持 Snell 的部署、卸载和健康检查；Snell 的安装与卸载请使用 `kp install snell`、`kp uninstall snell` 等 CLI 命令。已部署的 Snell 节点会显示在节点列表中，并包含在 list、Clash/Mihomo、Surge 和 JSON 导出中。
 
 上行模式切换在节点卡片上直接选择即可，后端会以任务形式执行 `kp install <协议> --<协议>-mode <模式> --no-install-cli`，并设置 `SKIP_CERT_DRY_RUN=1`，因此不会重新申请证书。切换完成后页面会自动刷新节点状态，客户端需要重新导入新的 YAML 或 URI。
 

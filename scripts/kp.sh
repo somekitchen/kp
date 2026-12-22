@@ -237,9 +237,9 @@ menu_export() {
 ========== 导出客户端配置（直接打印到终端，不写文件） ==========
   1. Clash
   2. Surge
-  3. URI
+  3. URI（不含 Snell）
   4. JSON
-  5. List（仅 URI，每行一个）
+  5. List（URI + Snell，每行一个）
   6. 依次打印全部格式
   0. 返回主菜单
 MENU

@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- 修复已部署的 Snell 节点未出现在 Web 节点列表、Clash/Mihomo 和 list 导出中的问题；URI 导出保持纯 URI。
 - 修复 sing-box 无法读取 AnyTLS 证书的问题：脚本 `umask 077` 下 `install -d` 会把 `/etc/sing-box` 建成 `0700 root:root`，导致 `sing-box-anytls` 用户无权进入目录、服务启动即退出。现在会显式把证书父目录设为 `0750 root:sing-box-anytls`，并在证书续期 hook 中同步修正。
 
 ## [0.4.0] - 2026-12-14

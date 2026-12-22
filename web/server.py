@@ -459,6 +459,33 @@ def collect_nodes():
                 "cert_expires": certificate_expiry(domain),
             }
         )
+
+    snell_node = state.get("snell")
+    if isinstance(snell_node, dict):
+        host = str(snell_node.get("host", ""))
+        port = snell_node.get("port", 6160)
+        psk = str(snell_node.get("psk", ""))
+        version = snell_node.get("version", 5)
+        node_name = str(snell_node.get("node_name") or "SNELL-" + host)
+        nodes.append(
+            {
+                "protocol": "snell",
+                "name": node_name,
+                "domain": host,
+                "host": host,
+                "port": port,
+                "internal_port": None,
+                "credential_type": "psk",
+                "credential": psk,
+                "path": None,
+                "flow": None,
+                "mode": None,
+                "version": version,
+                "status": "running" if service_state("snell-server.service") == "active" else "stopped",
+                "uri": f"{node_name} = snell, {host}, {port}, psk={psk}, version={version}",
+                "cert_expires": None,
+            }
+        )
     return nodes
 
 

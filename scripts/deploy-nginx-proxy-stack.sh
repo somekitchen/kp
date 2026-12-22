@@ -3072,6 +3072,36 @@ render_snell_surge_line() {
     "${node_name}" "${host}" "${port}" "${psk}" "${version}"
 }
 
+render_snell_yaml() {
+  local node host port psk version node_name node_name_yaml psk_yaml
+  node="$(jq -c '.snell // empty' "${NEW_STATE_FILE}" 2>/dev/null || true)"
+  if [[ -z "${node}" && -f "${STATE_FILE}" && "${STATE_FILE}" != "${NEW_STATE_FILE}" ]]; then
+    node="$(jq -c '.snell // empty' "${STATE_FILE}" 2>/dev/null || true)"
+  fi
+  [[ -n "${node}" ]] || return 0
+  host="$(jq -r '.host // empty' <<<"${node}")"
+  port="$(jq -r '.port' <<<"${node}")"
+  psk="$(jq -r '.psk' <<<"${node}")"
+  version="$(jq -r '.version // 5' <<<"${node}")"
+  node_name="$(jq -r '.node_name // empty' <<<"${node}")"
+  validate_snell_host "${host}" || die "Snell 状态中的服务器地址不合法：${host}"
+  validate_port "${port}" || die "Snell 状态中的端口不合法：${port}"
+  validate_snell_psk "${psk}" || die "Snell 状态中的 PSK 格式不合法。"
+  [[ "${version}" == "5" ]] || die "Snell 状态中的协议版本不合法：${version}"
+  node_name="${node_name:-SNELL-${host}}"
+  node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
+  psk_yaml="$(jq -Rn --arg v "${psk}" '$v')"
+  cat <<CLIENT_SNELL
+  - name: ${node_name_yaml}
+    type: snell
+    server: ${host}
+    port: ${port}
+    psk: ${psk_yaml}
+    version: ${version}
+    udp: true
+CLIENT_SNELL
+}
+
 write_snell_config() {
   local tmp
   tmp="$(mktemp "${SNELL_CONFIG_DIR}/.snell-server.XXXXXX")"
@@ -4031,6 +4061,7 @@ export_clash_content() {
     render_xhttp_reality_yaml
     render_reality_yaml
     render_anytls_yaml
+    render_snell_yaml
   )"
   if [[ -z "${body}" ]]; then
     printf 'proxies: []\n'
@@ -4158,6 +4189,7 @@ export_json_content() {
 
 export_list_content() {
   export_uri_content
+  render_snell_surge_line
 }
 
 export_client_config() {

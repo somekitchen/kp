@@ -235,7 +235,7 @@ sudo kp export --format surge
 sudo kp export --format json
 ```
 
-当前 Clash/Mihomo 和 URI/list 导出不包含 Snell v5，因为这两个格式没有经过验证的 v5 通用字段；Surge 和 JSON 导出包含 Snell 节点。Surge Mac 6.4.4 支持到 Snell v5，Snell v6 需要更新的 Surge 客户端。
+当前 Clash/Mihomo、list、Surge 和 JSON 导出都包含 Snell v5；URI 导出仍只包含支持 URI 的节点，因为 Snell 没有通用 URI 方案。Surge Mac 6.4.4 支持到 Snell v5，Snell v6 需要更新的 Surge 客户端。
 
 Snell 以性能为主要设计目标，官方明确说明其不提供前向保密和专门防重放机制；如果安全属性优先，应继续使用 XHTTP、REALITY 或 AnyTLS 等 TLS 方案。
 
@@ -249,7 +249,7 @@ sudo bash /usr/local/lib/kp/scripts/install-web-panel.sh
 
 部署向导里可以直接为 XHTTP 与 XHTTP + REALITY 选择上行模式；节点管理卡片上的「上行模式」下拉框可在 `packet-up`、`stream-up`、`auto` 之间切换，变更以任务形式执行并展示完整日志。详细说明见 `web/README.md`。
 
-当前 Web 面板尚未提供 Snell 的部署和节点管理入口，请使用 `kp install snell` 等 CLI 命令操作 Snell。
+当前 Web 面板尚未支持 Snell 的部署、卸载和健康检查；已部署的 Snell 节点会显示在节点列表中，并包含在 list、Clash/Mihomo、Surge 和 JSON 导出中。
 
 ## 卸载
 

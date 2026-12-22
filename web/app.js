@@ -171,14 +171,15 @@ function renderNodes(nodes) {
       const protocol = escapeHtml(node.protocol);
       const uri = escapeHtml(node.uri || "");
       const active = node.status === "running";
+      const isSnell = node.protocol === "snell";
       return `
         <tr>
-          <td><div class="node-name"><span class="protocol-symbol sm ${protocol}">${protocol.slice(0, 1).toUpperCase()}</span><span><strong>${escapeHtml(node.name)}</strong><small>${escapeHtml(node.flow || node.path || node.protocol)}</small></span></div></td>
+          <td><div class="node-name"><span class="protocol-symbol sm ${protocol}">${protocol.slice(0, 1).toUpperCase()}</span><span><strong>${escapeHtml(node.name)}</strong><small>${escapeHtml(node.flow || node.path || (isSnell ? "v" + (node.version || 5) : node.protocol))}</small></span></div></td>
           <td><span class="tag">${protocol.toUpperCase()}</span></td>
           <td><code>${escapeHtml(node.domain)}:${node.port || 443}</code></td>
           <td><span class="status-inline" style="color:${active ? "#158d77" : "#9a7a35"}"><i></i>${active ? "运行中" : "已停止"}</span></td>
-          <td><span class="cert-days">${escapeHtml(formatCertificateDays(node.cert_expires))}</span></td>
-          <td><div class="row-actions"><button class="icon-button copy-node" data-copy="${uri}" aria-label="复制 URI"><svg class="icon"><use href="#i-copy"/></svg></button><button class="icon-button" aria-label="下载配置"><svg class="icon"><use href="#i-download"/></svg></button></div></td>
+          <td><span class="cert-days">${escapeHtml(isSnell ? "不需要" : formatCertificateDays(node.cert_expires))}</span></td>
+          <td><div class="row-actions"><button class="icon-button copy-node" data-copy="${uri}" aria-label="${isSnell ? "复制配置" : "复制 URI"}"><svg class="icon"><use href="#i-copy"/></svg></button><button class="icon-button" aria-label="下载配置"><svg class="icon"><use href="#i-download"/></svg></button></div></td>
         </tr>`;
     }).join("");
   }
@@ -194,16 +195,26 @@ function renderNodes(nodes) {
     const credential = escapeHtml(node.credential || "");
     const uri = escapeHtml(node.uri || "");
     const active = node.status === "running";
+    const isSnell = node.protocol === "snell";
     const supportsMode = node.protocol === "xhttp" || node.protocol === "xhttp-reality";
     const mode = node.mode || "packet-up";
-    const details = [
-      ["域名", node.domain],
-      ["公网端口", node.port || 443],
-      ["内部端口", node.internal_port ? `127.0.0.1:${node.internal_port}` : "-"],
-      [node.credential_type === "password" ? "密码" : "UUID", null],
-      [node.flow ? "Flow" : "路径", node.flow || node.path || "-"],
-      ["证书", formatCertificateDays(node.cert_expires)],
-    ];
+    const credentialLabel = node.credential_type === "psk" ? "PSK" : node.credential_type === "password" ? "密码" : "UUID";
+    const details = isSnell
+      ? [
+          ["服务器", node.domain],
+          ["公网端口", node.port || 6160],
+          ["协议版本", `v${node.version || 5}`],
+          ["传输", "TCP + UDP"],
+          [credentialLabel, null],
+        ]
+      : [
+          ["域名", node.domain],
+          ["公网端口", node.port || 443],
+          ["内部端口", node.internal_port ? `127.0.0.1:${node.internal_port}` : "-"],
+          [credentialLabel, null],
+          [node.flow ? "Flow" : "路径", node.flow || node.path || "-"],
+          ["证书", formatCertificateDays(node.cert_expires)],
+        ];
     const modeRow = supportsMode
       ? `<div><small>上行模式</small><select class="mode-switch" data-mode-protocol="${protocol}" aria-label="切换上行模式">${["packet-up", "stream-up", "auto"]
           .map((option) => `<option value="${option}"${option === mode ? " selected" : ""}>${option}</option>`)
@@ -213,7 +224,7 @@ function renderNodes(nodes) {
       <article class="node-detail-card">
         <div class="node-detail-head"><span class="protocol-symbol ${protocol}">${protocol.slice(0, 1).toUpperCase()}</span><div><span class="tag">${protocol.toUpperCase()}</span><h2>${escapeHtml(node.name)}</h2></div><span class="status-pill ${active ? "success" : "neutral"}"><i></i>${active ? "运行中" : "已停止"}</span></div>
         <div class="node-detail-body">${details.map(([label, value]) => `<div><small>${escapeHtml(label)}</small>${value === null ? `<strong class="secret" data-secret="${credential}">••••••••••••••••</strong>` : `<strong>${escapeHtml(value)}</strong>`}</div>`).join("")}${modeRow}</div>
-        <div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="${uri}"><svg class="icon"><use href="#i-copy"/></svg>复制 URI</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div>
+        <div class="node-detail-actions"><button class="button secondary small copy-node" data-copy="${uri}"><svg class="icon"><use href="#i-copy"/></svg>${isSnell ? "复制配置" : "复制 URI"}</button><button class="button secondary small"><svg class="icon"><use href="#i-download"/></svg>下载 YAML</button></div>
       </article>`;
   }).join("");
   if (secretsVisible) {

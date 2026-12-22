@@ -293,6 +293,7 @@ button:focus-visible, input:focus-visible {
 .protocol-symbol.xhttp-reality { color: #0f6f8e; background: #e6f7fb; font-size: 9px; }
 .protocol-symbol.reality { color: #4c5ac2; background: #edf0ff; }
 .protocol-symbol.anytls { color: #886d1b; background: #fff7df; }
+.protocol-symbol.snell { color: #7a4f9e; background: #f4ebff; }
 .system-card { padding: 20px; }
 .system-list { margin-top: 15px; }
 .system-row { min-height: 34px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid #f1f4f7; font-size: 10px; }

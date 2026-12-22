@@ -1126,6 +1126,10 @@ test_snell_config_and_export() {
     surge_line="$(render_snell_surge_line)"
     assert_eq "SNELL-203.0.113.10 = snell, 203.0.113.10, 6160, psk=0123456789abcdef, version=5" "${surge_line}"
     export_surge_content | grep -Fq 'version=5' || fail "surge export missing snell"
+    export_clash_content | grep -Fq 'type: snell' || fail "clash export missing snell"
+    export_clash_content | grep -Fq 'psk: "0123456789abcdef"' || fail "clash export missing snell psk"
+    export_list_content | grep -Fq 'SNELL-203.0.113.10 = snell, 203.0.113.10, 6160' \
+      || fail "list export missing snell"
     export_json_content | jq -e '.snell.protocol == "snell" and .snell.port == 6160 and .snell.version == 5' >/dev/null \
       || fail "json export missing snell"
 

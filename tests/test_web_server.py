@@ -95,6 +95,40 @@ class WebServerTests(unittest.TestCase):
         sessions.delete(token)
         self.assertIsNone(sessions.get(token))
 
+    def test_collect_nodes_includes_snell(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_state, old_client, old_service = server.STATE_FILE, server.CLIENT_DIR, server.service_state
+            try:
+                base = Path(tmp)
+                server.STATE_FILE = base / "state.json"
+                server.CLIENT_DIR = base / "clients"
+                server.CLIENT_DIR.mkdir()
+                server.write_json(
+                    server.STATE_FILE,
+                    {
+                        "snell": {
+                            "host": "203.0.113.10",
+                            "port": 6160,
+                            "psk": "0123456789abcdef",
+                            "node_name": "SNELL-EXAMPLE",
+                            "version": 5,
+                        }
+                    },
+                )
+                server.service_state = lambda name: "active" if name == "snell-server.service" else "inactive"
+
+                nodes = server.collect_nodes()
+                self.assertEqual(1, len(nodes))
+                snell = nodes[0]
+                self.assertEqual("snell", snell["protocol"])
+                self.assertEqual("203.0.113.10", snell["host"])
+                self.assertEqual(6160, snell["port"])
+                self.assertEqual("psk", snell["credential_type"])
+                self.assertEqual("running", snell["status"])
+                self.assertIn("= snell, 203.0.113.10, 6160, psk=0123456789abcdef, version=5", snell["uri"])
+            finally:
+                server.STATE_FILE, server.CLIENT_DIR, server.service_state = old_state, old_client, old_service
+
     def test_non_loopback_requires_insecure_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
             config_file = Path(tmp) / "config.json"
