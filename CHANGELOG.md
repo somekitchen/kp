@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- 安装 Nginx 协议时可以选择生成式伪装站点内容：新增 `--site-profile auto|studio|software|notes|advisory|products|docs` 与 `STATIC_SITE_PROFILE` 环境变量，交互安装会提示选择，Web 面板部署向导同步提供选项；选择结果记录在状态文件的 `site_profile` 字段，已有节点默认沿用，显式切换时自动重建静态站。
+- 内置站点为六种内容类型补充独立内容页（`/services/`、`/features/`、`/archive/`、`/engagements/`、`/catalog/`、`/guides/`），同步写入导航与 `sitemap.xml`。
 - 新增 Snell v5 部署目标：`sudo kp install snell [--snell-host <IPv4或域名>] [--snell-port 6160]`；未指定 `--snell-host` 时自动探测服务器公网 IPv4。
 - 使用 Surge 官方 `snell-server v5.0.1` Linux 二进制，支持 amd64/aarch64，并对固定版本归档做 SHA-256 校验。
 - Snell 独立监听 TCP/UDP 端口（默认 6160），不占用 Nginx 443；生成 systemd 服务、随机 PSK、Surge 客户端文件和 JSON/Surge 导出内容。

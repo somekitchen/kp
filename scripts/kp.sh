@@ -54,6 +54,8 @@ kp - 代理栈管理
   TARGET: all / xhttp / reality / xhttp-reality / anytls / snell
   all 不包含 Snell，Snell 需要显式指定
   MODE:   packet-up / stream-up / auto（仅 xhttp 和 xhttp-reality 支持）
+  SITE:   auto / studio / software / notes / advisory / products / docs
+          kp install 的 --site-profile 参数，选择生成式伪装站点内容（仅 Nginx 协议）
   FORMAT: clash / surge / uri / json / list
   kp install/uninstall 必须指定 TARGET；kp bbr 默认查看状态，apply/plan/rollback 需要 sudo
   kp ssh 默认查看状态；key-only 关闭密码登录仅允许公钥，password 开启密码登录，cancel/revert 取消

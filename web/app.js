@@ -489,6 +489,7 @@ async function startDeployment() {
           protocols: [...selectedProtocols],
           domains,
           email: $("#deployEmail") ? $("#deployEmail").value.trim() : "",
+          site_profile: $("#siteProfile") ? $("#siteProfile").value : "",
           vless_encryption: $("#vlessEncryption").checked ? "1" : "0",
           vless_auth: "mlkem",
           xhttp_mode: $("#xhttpMode") ? $("#xhttpMode").value : "packet-up",

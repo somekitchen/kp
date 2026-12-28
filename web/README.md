@@ -31,7 +31,7 @@ sudo bash /usr/local/lib/kp/scripts/uninstall-web-panel.sh --yes --purge
 ## 功能
 
 - 概览：Nginx、Xray、sing-box、Certbot 服务状态，证书剩余天数，节点列表，BBR 与系统资源占用。
-- 部署向导：协议多选、域名配置、VLESS Encryption 开关、XHTTP 上行模式选择（`packet-up` / `stream-up` / `auto`）、执行进度与日志。
+- 部署向导：协议多选、域名配置、VLESS Encryption 开关、XHTTP 上行模式选择（`packet-up` / `stream-up` / `auto`）、伪装站点内容选择、执行进度与日志。
 - 节点管理：凭据脱敏显示、复制 URI 或 Snell 配置、下载 YAML，以及 XHTTP / XHTTP + REALITY 的上行模式切换。
 - 配置导出：节点列表（URI + Snell）、Clash/Mihomo、Surge、JSON 预览与下载。
 - 运行日志与系统设置：任务日志、健康检查、BBR 调优、卸载全部节点。
@@ -61,7 +61,7 @@ sudo bash /usr/local/lib/kp/scripts/uninstall-web-panel.sh --yes --purge
 | GET | `/api/nodes` | 节点列表（含 `mode` 字段） |
 | GET | `/api/jobs` | 最近任务列表 |
 | GET | `/api/jobs/<id>?offset=N` | 任务详情与增量日志 |
-| POST | `/api/deploy` | 提交部署任务，支持 `protocols`、`domains`、`email`、`vless_encryption`、`vless_auth`、`xhttp_mode`、`xhttp_reality_mode` |
+| POST | `/api/deploy` | 提交部署任务，支持 `protocols`、`domains`、`email`、`vless_encryption`、`vless_auth`、`xhttp_mode`、`xhttp_reality_mode`、`site_profile`（`auto` / `studio` / `software` / `notes` / `advisory` / `products` / `docs`） |
 | POST | `/api/xhttp-mode` | 切换上行模式，参数 `protocol`（`xhttp` / `xhttp-reality`）与 `mode` |
 | POST | `/api/doctor` | 运行健康检查 |
 | POST | `/api/bbr/enable` | 运行自适应 BBR 调优 |

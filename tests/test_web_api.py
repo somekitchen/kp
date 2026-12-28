@@ -130,6 +130,7 @@ class WebApiTests(unittest.TestCase):
                 "email": "admin@example.com",
                 "vless_encryption": "0",
                 "xhttp_mode": "stream-up",
+                "site_profile": "notes",
             },
             {"X-CSRF-Token": csrf},
         )
@@ -148,6 +149,7 @@ class WebApiTests(unittest.TestCase):
         self.assertTrue(any("--xhttp-domain" in line for line in job["logs"]))
         self.assertTrue(any("--xhttp-mode" in line for line in job["logs"]))
         self.assertTrue(any("stream-up" in line for line in job["logs"]))
+        self.assertTrue(any("--site-profile" in line for line in job["logs"]))
 
         status, body = self.request(
             "POST",

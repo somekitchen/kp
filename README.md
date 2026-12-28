@@ -352,7 +352,27 @@ sudo kp uninstall snell --yes
 
 默认静态站会按域名和随机种子组合不同主题、布局、配色、文案、页面结构和资源，不再与协议固定绑定。已存在的静态站默认复用；修改模板后需要使用 `FORCE_SITE_REWRITE=1` 才会重新生成。
 
-需要更高伪装效果时，可以为每个域名提供独立真实站点：
+安装 Nginx 协议时可以选择生成式站点内容。交互安装会给出选项；非交互安装默认 `auto`，也可以显式指定：
+
+```bash
+sudo kp install reality --site-profile notes
+sudo kp install xhttp --xhttp-domain x.example.com --site-profile software
+sudo STATIC_SITE_PROFILE=docs kp install all
+```
+
+| `--site-profile` | 站点内容 | 额外页面 |
+| --- | --- | --- |
+| `auto` | 新节点随机主题，已有节点沿用当前站点 | 随主题变化 |
+| `studio` | 设计 / 开发工作室 | `/services/` |
+| `software` | 软件产品 / SaaS | `/features/` |
+| `notes` | 技术博客 / 工作笔记 | `/archive/` |
+| `advisory` | 技术咨询 / 顾问 | `/engagements/` |
+| `products` | 独立产品公司 | `/catalog/` |
+| `docs` | 产品文档 / 技术支持 | `/guides/` |
+
+选择结果记录在状态文件的 `site_profile` 字段中。已有节点未指定 `--site-profile` 时沿用原记录；显式指定且与当前记录不同时会重建本次安装协议的静态站，不需要同时设置 `FORCE_SITE_REWRITE=1`。`kp install xhttp --site-profile studio` 也可以在部署后切换已有节点的站点内容。Web 面板部署向导提供同样的选择。
+
+需要更高伪装效果时，可以为每个域名提供独立真实站点（设置 `STATIC_SITE_SOURCE_ROOT` 时优先使用自定义站点，`--site-profile` 不再影响其内容）：
 
 ```text
 /srv/proxy-sites/

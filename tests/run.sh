@@ -1877,6 +1877,115 @@ SCRIPT
   )
 }
 
+test_static_site_profiles() {
+  (
+    local base="${TMP_ROOT}/static-site-profiles"
+    export WEB_ROOT="${base}/www"
+    BACKUP_DIR="${base}/backups"
+    FORCE_SITE_REWRITE=0
+    STATIC_SITE_SOURCE_ROOT=""
+    STATIC_SITE_SEED="profile-test"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+
+    assert_eq "" "$(static_site_profile_theme auto)"
+    assert_eq "0" "$(static_site_profile_theme studio)"
+    assert_eq "5" "$(static_site_profile_theme docs)"
+    validate_static_site_profile notes || fail "valid site profile rejected"
+    if validate_static_site_profile unknown-profile 2>/dev/null; then
+      fail "invalid site profile accepted"
+    fi
+
+    ensure_static_site software.example.com 2 software 1 >/dev/null
+    assert_file_contains "${WEB_ROOT}/software.example.com/index.html" \
+      "Tools that remove friction from everyday work."
+    assert_file_contains "${WEB_ROOT}/software.example.com/features/index.html" "Shared plans"
+    assert_file_contains "${WEB_ROOT}/software.example.com/sitemap.xml" "/features/"
+
+    ensure_static_site notes.example.com 2 notes 1 >/dev/null
+    assert_file_contains "${WEB_ROOT}/notes.example.com/index.html" \
+      "Notes on software, systems, and the work around them."
+    assert_file_contains "${WEB_ROOT}/notes.example.com/archive/index.html" "Operational foundations"
+
+    ensure_static_site software.example.com 2 notes 0 >/dev/null
+    assert_file_contains "${WEB_ROOT}/software.example.com/index.html" \
+      "Tools that remove friction from everyday work."
+    ensure_static_site software.example.com 2 notes 1 >/dev/null
+    assert_file_contains "${WEB_ROOT}/software.example.com/index.html" \
+      "Notes on software, systems, and the work around them."
+    assert_file_contains "${WEB_ROOT}/software.example.com/archive/index.html" "Field notes"
+
+    ensure_static_site auto.example.com 2 auto 1 >/dev/null
+    [[ -f "${WEB_ROOT}/auto.example.com/index.html" ]] || fail "auto site was not generated"
+
+    mkdir -p "${base}/custom-sources/custom.example.com"
+    printf '%s\n' '<p>custom-marker</p>' >"${base}/custom-sources/custom.example.com/index.html"
+    STATIC_SITE_SOURCE_ROOT="${base}/custom-sources"
+    ensure_static_site custom.example.com 2 studio 1 >/dev/null
+    assert_file_contains "${WEB_ROOT}/custom.example.com/index.html" "custom-marker"
+
+    if (ensure_static_site invalid.example.com 2 unknown-profile 1 >/dev/null 2>&1); then
+      fail "invalid site profile was generated"
+    fi
+  )
+}
+
+test_site_profile_cli_and_state() {
+  (
+    local base="${TMP_ROOT}/site-profile-state"
+    mkdir -p "${base}/state"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    STATE_DIR="${base}/state"
+    STATE_FILE="${STATE_DIR}/state.json"
+    BACKUP_ROOT="${base}/backups"
+    jq -n '{
+      version: 2,
+      https_port: 8443,
+      https_fallback_port: 8446,
+      anytls_relay_port: 8447,
+      xhttp: null,
+      reality: {
+        domain: "reality.example.com",
+        uuid: "22222222-2222-4222-8222-222222222222",
+        node_name: "R",
+        port: 8444,
+        private_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        public_key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        short_id: "abcd",
+        flow: "xtls-rprx-vision",
+        site_profile: "studio",
+        site_variant: 2
+      },
+      xhttp_reality: null,
+      anytls: null,
+      snell: null
+    }' >"${STATE_FILE}"
+    NEW_STATE_FILE="$(mktemp "${STATE_DIR}/state.new.XXXXXX")"
+    cp "${STATE_FILE}" "${NEW_STATE_FILE}"
+
+    assert_eq "1" "$(site_profile_needs_rewrite reality notes)"
+    assert_eq "0" "$(site_profile_needs_rewrite reality studio)"
+
+    parse_args install --mode reality --reality-domain reality.example.com --site-profile notes
+    assert_eq "install" "${ACTION}"
+    assert_eq "reality" "${MODE}"
+    assert_eq "notes" "${SITE_PROFILE}"
+    assert_eq "1" "${SITE_PROFILE_EXPLICIT}"
+
+    prepare_reality_node
+    jq -e '.reality.site_profile == "notes"' "${NEW_STATE_FILE}" >/dev/null \
+      || fail "selected site profile was not stored"
+
+    SITE_PROFILE="auto"
+    SITE_PROFILE_EXPLICIT=0
+    REALITY_DOMAIN=""
+    prepare_reality_node
+    jq -e '.reality.site_profile == "notes"' "${NEW_STATE_FILE}" >/dev/null \
+      || fail "existing site profile was not preserved"
+  )
+}
+
 run_test 'shell syntax' test_shell_syntax
 run_test 'version command' test_version
 run_test 'local installer manifest' test_local_installer_manifest
@@ -1884,6 +1993,8 @@ run_test 'web ui assets' test_web_ui_assets
 run_test 'web installer noninteractive' test_web_installer_noninteractive
 run_test 'web installer generated credentials' test_web_installer_generated_credentials
 run_test 'web server unit tests' test_web_server_tests
+run_test 'static site profiles' test_static_site_profiles
+run_test 'site profile CLI and state' test_site_profile_cli_and_state
 run_test 'kp deploy error propagation' test_kp_error_propagation
 run_test 'kp uninstall error propagation' test_uninstall_error_propagation
 run_test 'kp install requires target' test_install_requires_target

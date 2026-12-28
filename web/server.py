@@ -40,6 +40,7 @@ SCRYPT_P = 1
 SCRYPT_DKLEN = 64
 XHTTP_MODES = ("packet-up", "stream-up", "auto")
 XHTTP_MODE_PROTOCOLS = ("xhttp", "xhttp-reality")
+SITE_PROFILES = ("auto", "studio", "software", "notes", "advisory", "products", "docs")
 
 
 def utc_now():
@@ -549,6 +550,9 @@ def build_install_commands(payload):
     xhttp_reality_mode = str(payload.get("xhttp_reality_mode", "packet-up"))
     if xhttp_reality_mode not in XHTTP_MODES:
         raise ValueError("XHTTP + REALITY 上行模式不合法")
+    site_profile = str(payload.get("site_profile", "") or "").strip()
+    if site_profile and site_profile not in SITE_PROFILES:
+        raise ValueError("站点内容类型不合法")
 
     domains = {protocol: protocol_domain(payload, protocol) for protocol in protocols}
     if len(set(domains.values())) != len(domains):
@@ -561,6 +565,8 @@ def build_install_commands(payload):
                 args.extend(["--" + protocol + "-domain", domains[protocol]])
         if email:
             args.extend(["--email", email])
+        if site_profile:
+            args.extend(["--site-profile", site_profile])
         if "xhttp" in domains:
             args.extend(["--xhttp-mode", xhttp_mode])
             args.extend(["--xhttp-vless-encryption", encryption])

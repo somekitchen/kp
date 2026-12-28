@@ -72,6 +72,10 @@ WEB_ROOT="${WEB_ROOT:-/var/www}"
 ACME_ROOT="${ACME_ROOT:-${WEB_ROOT}/certbot}"
 STATIC_SITE_SOURCE_ROOT="${STATIC_SITE_SOURCE_ROOT:-}"
 STATIC_SITE_SEED="${STATIC_SITE_SEED:-}"
+STATIC_SITE_PROFILE="${STATIC_SITE_PROFILE:-}"
+SITE_PROFILE_EXPLICIT=0
+[[ -n "${STATIC_SITE_PROFILE}" ]] && SITE_PROFILE_EXPLICIT=1
+SITE_PROFILE="${STATIC_SITE_PROFILE:-auto}"
 CERT_HOOK="/etc/letsencrypt/renewal-hooks/deploy/10-proxy-stack-reload-nginx.sh"
 CERTBOT_RENEWAL_DIR="${CERTBOT_RENEWAL_DIR:-/etc/letsencrypt/renewal}"
 CLI_NAME="${CLI_NAME:-proxy-stack}"
@@ -301,6 +305,11 @@ Snell 使用官方 v5.0.1 服务端，监听独立端口，不走 Nginx 443 SNI 
   --https-port PORT
   --repair-existing
   额外重检并修复 state 中已有的其它协议；默认只处理本次 --mode
+  --site-profile auto|studio|software|notes|advisory|products|docs
+  生成式回落站点的内容类型，默认 auto（新节点随机主题，已有节点沿用当前站点）；
+  显式指定且与节点当前记录不同时会重建本次安装节点的静态站。
+  auto / studio / software / notes / advisory / products / docs 对应
+  自动随机 / 设计开发工作室 / 软件产品 / 技术博客 / 技术咨询 / 独立产品公司 / 产品文档
   --repair-all
   --repair-existing 的别名
   --no-install-cli
@@ -331,6 +340,7 @@ Snell 使用官方 v5.0.1 服务端，监听独立端口，不走 Nginx 443 SNI 
   WEB_ROOT=/var/www
   STATIC_SITE_SOURCE_ROOT=/srv/proxy-sites
   STATIC_SITE_SEED=（可选，固定静态站随机种子；默认每次重建自动随机）
+  STATIC_SITE_PROFILE=auto|studio|software|notes|advisory|products|docs
   ANYTLS_PASSWORD
   SNELL_HOST
   SNELL_PORT=6160
@@ -590,6 +600,8 @@ validate_flags() {
   fi
   [[ -z "${STATIC_SITE_SEED}" || "${STATIC_SITE_SEED}" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] \
     || die "STATIC_SITE_SEED 只能包含字母、数字、点、下划线、冒号和短横线，最长 128 字符。"
+  validate_static_site_profile "${SITE_PROFILE}" \
+    || die "SITE_PROFILE / STATIC_SITE_PROFILE 只能是 auto、studio、software、notes、advisory、products 或 docs。"
   [[ -z "${XHTTP_VLESS_ENCRYPTION}" || "${XHTTP_VLESS_ENCRYPTION}" == "0" || "${XHTTP_VLESS_ENCRYPTION}" == "1" ]] \
     || die "XHTTP_VLESS_ENCRYPTION 只能是 0 或 1。"
   [[ "${XHTTP_VLESS_AUTH}" == "mlkem" || "${XHTTP_VLESS_AUTH}" == "x25519" ]] \
@@ -791,6 +803,12 @@ parse_args() {
         REPAIR_EXISTING=1
         shift
         ;;
+      --site-profile)
+        (($# >= 2)) || die "--site-profile 缺少参数。"
+        SITE_PROFILE="$2"
+        SITE_PROFILE_EXPLICIT=1
+        shift 2
+        ;;
       --rotate-xhttp-key)
         FORCE_XHTTP_KEY_ROTATION=1
         shift
@@ -873,6 +891,19 @@ state_value() {
   jq -r --arg protocol "${state_key}" --arg field "${field}" \
     '.[$protocol] | if . == null then empty else .[$field] // empty end' \
     "${STATE_FILE}" 2>/dev/null || true
+}
+
+site_profile_needs_rewrite() {
+  local protocol="$1"
+  local profile="$2"
+  local previous
+  previous="$(state_value "${protocol}" site_profile)"
+  previous="${previous:-auto}"
+  if [[ "${previous}" != "${profile}" ]]; then
+    printf '1'
+  else
+    printf '%s' "${FORCE_SITE_REWRITE}"
+  fi
 }
 
 state_file_has_node() {
@@ -991,6 +1022,61 @@ MENU
     7) status; exit 0 ;;
     8) exit 0 ;;
     *) die "无效选项：${choice}" ;;
+  esac
+}
+
+choose_static_site_profile() {
+  local choice
+  if [[ "${SITE_PROFILE_EXPLICIT}" == "1" ]]; then
+    return 0
+  fi
+  if [[ "${INTERACTIVE}" != "1" || ! -t 0 ]]; then
+    SITE_PROFILE="auto"
+    return 0
+  fi
+
+  cat <<'MENU'
+请选择生成式伪装站点的内容类型
+  1. 自动（新节点随机主题，已有节点沿用当前站点，默认）
+  2. 设计 / 开发工作室（studio）
+  3. 软件产品 / SaaS（software）
+  4. 技术博客 / 工作笔记（notes）
+  5. 技术咨询 / 顾问（advisory）
+  6. 独立产品公司（products）
+  7. 产品文档 / 技术支持（docs）
+MENU
+  read -r -p "请输入选项 [1-7，直接回车为 1]: " choice || choice=""
+  case "${choice}" in
+    1|"")
+      SITE_PROFILE="auto"
+      ;;
+    2)
+      SITE_PROFILE="studio"
+      SITE_PROFILE_EXPLICIT=1
+      ;;
+    3)
+      SITE_PROFILE="software"
+      SITE_PROFILE_EXPLICIT=1
+      ;;
+    4)
+      SITE_PROFILE="notes"
+      SITE_PROFILE_EXPLICIT=1
+      ;;
+    5)
+      SITE_PROFILE="advisory"
+      SITE_PROFILE_EXPLICIT=1
+      ;;
+    6)
+      SITE_PROFILE="products"
+      SITE_PROFILE_EXPLICIT=1
+      ;;
+    7)
+      SITE_PROFILE="docs"
+      SITE_PROFILE_EXPLICIT=1
+      ;;
+    *)
+      die "无效选项：${choice}"
+      ;;
   esac
 }
 
@@ -2154,7 +2240,7 @@ managed_domains_for_mode() {
 
 prepare_xhttp_node() {
   local existing existing_domain existing_uuid existing_path existing_name existing_port existing_mode
-  local domain uuid path node_name port node_json other_domain mode
+  local existing_site_profile domain uuid path node_name port node_json other_domain mode site_profile
   existing="$(jq -c '.xhttp // null' "${NEW_STATE_FILE}")"
   existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
   domain="${XHTTP_DOMAIN:-${existing_domain}}"
@@ -2172,6 +2258,7 @@ prepare_xhttp_node() {
   existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
   existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
   existing_mode="$(jq -r 'if . == null then empty else .mode // empty end' <<<"${existing}")"
+  existing_site_profile="$(jq -r 'if . == null then empty else .site_profile // empty end' <<<"${existing}")"
 
   if [[ -n "${existing_uuid}" ]]; then
     [[ -z "${XHTTP_UUID}" || "${XHTTP_UUID}" == "${existing_uuid}" ]] \
@@ -2210,6 +2297,11 @@ prepare_xhttp_node() {
   else
     mode="${existing_mode:-${XHTTP_MODE}}"
   fi
+  if [[ "${SITE_PROFILE_EXPLICIT}" == "1" ]]; then
+    site_profile="${SITE_PROFILE}"
+  else
+    site_profile="${existing_site_profile:-${SITE_PROFILE}}"
+  fi
   node_name="${existing_name:-XHTTP-$(site_brand "${domain}")}"
 
   node_json="$(prepare_xhttp_vless_encryption "$(jq -n \
@@ -2219,13 +2311,14 @@ prepare_xhttp_node() {
     --arg node_name "${node_name}" \
     --argjson port "${port}" \
     --arg mode "${mode}" \
-    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:$mode, site_variant:1}')")"
+    --arg site_profile "${site_profile}" \
+    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:$mode, site_profile:$site_profile, site_variant:1}')")"
   set_new_state_node "xhttp" "${node_json}"
 }
 
 prepare_reality_node() {
   local existing existing_domain existing_uuid existing_name existing_port existing_private
-  local existing_public existing_short domain uuid node_name port private_key public_key short_id node_json other_domain key_lines
+  local existing_public existing_short existing_site_profile domain uuid node_name port private_key public_key short_id node_json other_domain key_lines site_profile
   existing="$(jq -c '.reality // null' "${NEW_STATE_FILE}")"
   existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
   domain="${REALITY_DOMAIN:-${existing_domain}}"
@@ -2244,6 +2337,7 @@ prepare_reality_node() {
   existing_private="$(jq -r 'if . == null then empty else .private_key // empty end' <<<"${existing}")"
   existing_public="$(jq -r 'if . == null then empty else .public_key // empty end' <<<"${existing}")"
   existing_short="$(jq -r 'if . == null then empty else .short_id // empty end' <<<"${existing}")"
+  existing_site_profile="$(jq -r 'if . == null then empty else .site_profile // empty end' <<<"${existing}")"
 
   if [[ -n "${existing_uuid}" ]]; then
     uuid="${existing_uuid}"
@@ -2272,6 +2366,11 @@ prepare_reality_node() {
     die "REALITY 已使用端口 ${existing_port}，不能直接改为 ${REALITY_PORT}；请先迁移节点。"
   fi
   validate_port "${port}" || die "REALITY 端口不合法：${port}"
+  if [[ "${SITE_PROFILE_EXPLICIT}" == "1" ]]; then
+    site_profile="${SITE_PROFILE}"
+  else
+    site_profile="${existing_site_profile:-${SITE_PROFILE}}"
+  fi
   node_name="${existing_name:-REALITY-$(site_brand "${domain}")}"
 
   node_json="$(jq -n \
@@ -2282,13 +2381,14 @@ prepare_reality_node() {
     --arg public_key "${public_key}" \
     --arg short_id "${short_id}" \
     --argjson port "${port}" \
-    '{domain:$domain, uuid:$uuid, node_name:$node_name, private_key:$private_key, public_key:$public_key, short_id:$short_id, port:$port, flow:"xtls-rprx-vision", site_variant:2}')"
+    --arg site_profile "${site_profile}" \
+    '{domain:$domain, uuid:$uuid, node_name:$node_name, private_key:$private_key, public_key:$public_key, short_id:$short_id, port:$port, flow:"xtls-rprx-vision", site_profile:$site_profile, site_variant:2}')"
   set_new_state_node "reality" "${node_json}"
 }
 
 prepare_xhttp_reality_node() {
   local existing existing_domain existing_uuid existing_path existing_name existing_port existing_mode
-  local existing_private existing_public existing_short domain uuid path node_name port private_key public_key short_id node_json other_domain key_lines mode
+  local existing_private existing_public existing_short existing_site_profile domain uuid path node_name port private_key public_key short_id node_json other_domain key_lines mode site_profile
   existing="$(jq -c '.xhttp_reality // null' "${NEW_STATE_FILE}")"
   existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
   domain="${XHTTP_REALITY_DOMAIN:-${existing_domain}}"
@@ -2309,6 +2409,7 @@ prepare_xhttp_reality_node() {
   existing_public="$(jq -r 'if . == null then empty else .public_key // empty end' <<<"${existing}")"
   existing_short="$(jq -r 'if . == null then empty else .short_id // empty end' <<<"${existing}")"
   existing_mode="$(jq -r 'if . == null then empty else .mode // empty end' <<<"${existing}")"
+  existing_site_profile="$(jq -r 'if . == null then empty else .site_profile // empty end' <<<"${existing}")"
 
   if [[ -n "${existing_uuid}" ]]; then
     [[ -z "${XHTTP_REALITY_UUID}" || "${XHTTP_REALITY_UUID}" == "${existing_uuid}" ]] \
@@ -2359,6 +2460,11 @@ prepare_xhttp_reality_node() {
   else
     mode="${existing_mode:-${XHTTP_REALITY_MODE}}"
   fi
+  if [[ "${SITE_PROFILE_EXPLICIT}" == "1" ]]; then
+    site_profile="${SITE_PROFILE}"
+  else
+    site_profile="${existing_site_profile:-${SITE_PROFILE}}"
+  fi
   node_name="${existing_name:-XHTTP-REALITY-$(site_brand "${domain}")}"
 
   node_json="$(prepare_xhttp_reality_vless_encryption "$(jq -n \
@@ -2371,13 +2477,14 @@ prepare_xhttp_reality_node() {
     --arg short_id "${short_id}" \
     --argjson port "${port}" \
     --arg mode "${mode}" \
-    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:$mode, private_key:$private_key, public_key:$public_key, short_id:$short_id, site_variant:4}')")"
+    --arg site_profile "${site_profile}" \
+    '{domain:$domain, uuid:$uuid, path:$path, node_name:$node_name, port:$port, mode:$mode, private_key:$private_key, public_key:$public_key, short_id:$short_id, site_profile:$site_profile, site_variant:4}')")"
   set_new_state_node "xhttp_reality" "${node_json}"
 }
 
 prepare_anytls_node() {
   local existing existing_domain existing_password existing_name existing_port
-  local domain password node_name port node_json other_xhttp other_reality other_xhttp_reality
+  local existing_site_profile domain password node_name port node_json other_xhttp other_reality other_xhttp_reality site_profile
   existing="$(jq -c '.anytls // null' "${NEW_STATE_FILE}")"
   existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
   domain="${ANYTLS_DOMAIN:-${existing_domain}}"
@@ -2393,6 +2500,7 @@ prepare_anytls_node() {
   existing_password="$(jq -r 'if . == null then empty else .password // empty end' <<<"${existing}")"
   existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
   existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
+  existing_site_profile="$(jq -r 'if . == null then empty else .site_profile // empty end' <<<"${existing}")"
 
   if [[ -n "${existing_password}" ]]; then
     [[ -z "${ANYTLS_PASSWORD}" || "${ANYTLS_PASSWORD}" == "${existing_password}" ]] \
@@ -2411,6 +2519,11 @@ prepare_anytls_node() {
     die "AnyTLS 已使用端口 ${existing_port}，不能直接改为 ${ANYTLS_PORT}；请先迁移节点。"
   fi
   validate_port "${port}" || die "AnyTLS 端口不合法：${port}"
+  if [[ "${SITE_PROFILE_EXPLICIT}" == "1" ]]; then
+    site_profile="${SITE_PROFILE}"
+  else
+    site_profile="${existing_site_profile:-${SITE_PROFILE}}"
+  fi
   node_name="${existing_name:-ANYTLS-$(site_brand "${domain}")}"
 
   node_json="$(jq -n \
@@ -2418,7 +2531,8 @@ prepare_anytls_node() {
     --arg password "${password}" \
     --arg node_name "${node_name}" \
     --argjson port "${port}" \
-    '{domain:$domain, password:$password, node_name:$node_name, port:$port, site_variant:3}')"
+    --arg site_profile "${site_profile}" \
+    '{domain:$domain, password:$password, node_name:$node_name, port:$port, site_profile:$site_profile, site_variant:3}')"
   set_new_state_node "anytls" "${node_json}"
 }
 
@@ -3402,13 +3516,14 @@ write_reality_client() {
 }
 
 deploy_state_nodes() {
-  local xhttp_domain reality_domain xhttp_reality_domain anytls_domain node variant
+  local xhttp_domain reality_domain xhttp_reality_domain anytls_domain node variant site_profile
   if jq -e '.xhttp != null' "${NEW_STATE_FILE}" >/dev/null && protocol_is_requested xhttp; then
     xhttp_domain="$(jq -r '.xhttp.domain' "${NEW_STATE_FILE}")"
     node="$(jq -c '.xhttp' "${NEW_STATE_FILE}")"
     variant="$(jq -r '.site_variant // 1' <<<"${node}")"
+    site_profile="$(jq -r '.site_profile // "auto"' <<<"${node}")"
     ensure_certificate "${xhttp_domain}"
-    ensure_static_site "${xhttp_domain}" "${variant}"
+    ensure_static_site "${xhttp_domain}" "${variant}" "${site_profile}" "$(site_profile_needs_rewrite xhttp "${site_profile}")"
     render_xhttp_nginx
     write_xhttp_client
   fi
@@ -3417,8 +3532,9 @@ deploy_state_nodes() {
     reality_domain="$(jq -r '.reality.domain' "${NEW_STATE_FILE}")"
     node="$(jq -c '.reality' "${NEW_STATE_FILE}")"
     variant="$(jq -r '.site_variant // 2' <<<"${node}")"
+    site_profile="$(jq -r '.site_profile // "auto"' <<<"${node}")"
     ensure_certificate "${reality_domain}"
-    ensure_static_site "${reality_domain}" "${variant}"
+    ensure_static_site "${reality_domain}" "${variant}" "${site_profile}" "$(site_profile_needs_rewrite reality "${site_profile}")"
     render_reality_nginx
     write_reality_client
   fi
@@ -3427,8 +3543,9 @@ deploy_state_nodes() {
     xhttp_reality_domain="$(jq -r '.xhttp_reality.domain' "${NEW_STATE_FILE}")"
     node="$(jq -c '.xhttp_reality' "${NEW_STATE_FILE}")"
     variant="$(jq -r '.site_variant // 4' <<<"${node}")"
+    site_profile="$(jq -r '.site_profile // "auto"' <<<"${node}")"
     ensure_certificate "${xhttp_reality_domain}"
-    ensure_static_site "${xhttp_reality_domain}" "${variant}"
+    ensure_static_site "${xhttp_reality_domain}" "${variant}" "${site_profile}" "$(site_profile_needs_rewrite xhttp-reality "${site_profile}")"
     render_xhttp_reality_nginx
     write_xhttp_reality_client
   fi
@@ -3437,8 +3554,9 @@ deploy_state_nodes() {
     anytls_domain="$(jq -r '.anytls.domain' "${NEW_STATE_FILE}")"
     node="$(jq -c '.anytls' "${NEW_STATE_FILE}")"
     variant="$(jq -r '.site_variant // 3' <<<"${node}")"
+    site_profile="$(jq -r '.site_profile // "auto"' <<<"${node}")"
     ensure_certificate "${anytls_domain}"
-    ensure_static_site "${anytls_domain}" "${variant}"
+    ensure_static_site "${anytls_domain}" "${variant}" "${site_profile}" "$(site_profile_needs_rewrite anytls "${site_profile}")"
     copy_anytls_certificates "${anytls_domain}"
     render_anytls_http_site
     render_anytls_config
@@ -4832,6 +4950,7 @@ main() {
   create_backup
   INSTALL_TX_ACTIVE=1
   resolve_domains
+  choose_static_site_profile
 
   if [[ "${MODE}" == "all" || "${MODE}" == "xhttp" ]]; then
     choose_xhttp_vless_encryption

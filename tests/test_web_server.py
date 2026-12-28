@@ -76,6 +76,27 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual("xhttp", commands[0][2])
         self.assertEqual("reality", commands[1][2])
 
+    def test_site_profile_command(self):
+        server.KP_BIN = "/usr/local/bin/kp"
+        commands = server.build_install_commands(
+            {
+                "protocols": ["xhttp", "reality"],
+                "domains": {"xhttp": "x.example.com", "reality": "r.example.com"},
+                "site_profile": "notes",
+            }
+        )
+        for command in commands:
+            self.assertIn("--site-profile", command)
+            self.assertEqual("notes", command[command.index("--site-profile") + 1])
+        with self.assertRaises(ValueError):
+            server.build_install_commands(
+                {
+                    "protocols": ["xhttp"],
+                    "domains": {"xhttp": "x.example.com"},
+                    "site_profile": "unknown-profile",
+                }
+            )
+
     def test_duplicate_domains_rejected(self):
         server.KP_BIN = "/usr/local/bin/kp"
         with self.assertRaises(ValueError):

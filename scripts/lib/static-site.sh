@@ -5,6 +5,40 @@ static_site_hash() {
   printf '%s' "$1" | cksum | awk '{print $1}'
 }
 
+static_site_profile_names() {
+  printf '%s\n' auto studio software notes advisory products docs
+}
+
+static_site_profile_theme() {
+  case "$1" in
+    auto) printf '' ;;
+    studio) printf '0' ;;
+    software) printf '1' ;;
+    notes) printf '2' ;;
+    advisory) printf '3' ;;
+    products) printf '4' ;;
+    docs) printf '5' ;;
+    *) return 1 ;;
+  esac
+}
+
+validate_static_site_profile() {
+  static_site_profile_theme "$1" >/dev/null
+}
+
+static_site_profile_label() {
+  case "$1" in
+    auto) printf '自动（新节点随机，已有节点沿用）' ;;
+    studio) printf '设计 / 开发工作室' ;;
+    software) printf '软件产品 / SaaS' ;;
+    notes) printf '技术博客 / 工作笔记' ;;
+    advisory) printf '技术咨询 / 顾问' ;;
+    products) printf '独立产品公司' ;;
+    docs) printf '产品文档 / 技术支持' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 install_static_site_source() {
   local source_root="$1"
   local domain="$2"
@@ -30,6 +64,7 @@ render_standard_header() {
     <a class="brand" href="/"><span class="brand-mark">${initial}</span><span>${brand}</span></a>
     <nav class="nav" aria-label="Primary">
       <a href="/#${anchor}">${nav_primary}</a>
+      <a href="${nav_extra_href}">${nav_extra_label}</a>
       <a href="/about/">${nav_secondary}</a>
       <a href="/contact/">${nav_contact}</a>
     </nav>
@@ -68,6 +103,7 @@ h1,h2,h3{line-height:1.08;letter-spacing:-.035em}h1{max-width:900px;margin:0 0 2
 .cta-band{margin:18px 0 84px;padding:44px;border-radius:calc(var(--radius) * 1.5);background:var(--accent);color:var(--surface)}.cta-band p{max-width:620px;color:inherit;opacity:.82}.cta-band .button{border-color:var(--surface);background:var(--surface);color:var(--accent)}
 .shell{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:100vh}.sidebar{position:sticky;top:0;height:100vh;padding:34px;border-right:1px solid var(--line);background:var(--surface)}.sidebar .brand{margin-bottom:52px}.side-nav{display:grid;gap:12px;color:var(--muted)}.side-nav a{text-decoration:none}.content{padding:clamp(34px,6vw,84px)}.content .hero{padding-top:30px}.stream{display:grid;border-top:1px solid var(--line)}.stream .card{display:grid;grid-template-columns:60px 1fr;gap:20px;min-height:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;padding:24px 0}.stream .index{margin:0}.stream .card h3{font-size:24px}.stream p{margin:7px 0 0}
 .inner-page .site-header{margin-bottom:0}.inner{max-width:820px;padding:84px 0 110px}.inner h1{margin-bottom:26px}.inner p{color:var(--muted);font-size:18px}.inner .detail-box{display:grid;gap:10px;margin-top:34px;padding:24px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
+.inner ul.detail-list{margin:26px 0 30px;padding-left:1.2em;color:var(--muted);font-size:17px}.inner ul.detail-list li{margin:10px 0}
 .site-footer{border-top:1px solid var(--line)}.footer-inner{display:flex;justify-content:space-between;gap:24px;padding:24px 0 34px;color:var(--muted);font-size:13px}.layout-2 .site-footer{border:0}.layout-2 .footer-inner{padding-inline:0}
 .error-page{min-height:100vh;display:grid;place-items:center}.error-shell{width:min(760px,calc(100% - 48px));padding:64px 0;border-block:1px solid var(--line)}.error-shell h1{font-size:clamp(42px,7vw,76px);margin-bottom:18px}.error-shell p{max-width:560px;color:var(--muted);font-size:18px}
 @media(max-width:900px){.hero-product,.split{grid-template-columns:1fr}.cards,.feature-grid{grid-template-columns:1fr}.shell{display:block}.sidebar{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}.content{padding-inline:24px}.stream .card{grid-template-columns:1fr}.nav{display:none}}
@@ -150,7 +186,7 @@ render_minimal_home() {
   <div class="shell">
     <aside class="sidebar">
       <a class="brand" href="/"><span class="brand-mark">${initial}</span><span>${brand}</span></a>
-      <nav class="side-nav" aria-label="Primary"><a href="/#${anchor}">${nav_primary}</a><a href="/about/">${nav_secondary}</a><a href="/contact/">${nav_contact}</a></nav>
+      <nav class="side-nav" aria-label="Primary"><a href="/#${anchor}">${nav_primary}</a><a href="${nav_extra_href}">${nav_extra_label}</a><a href="/about/">${nav_secondary}</a><a href="/contact/">${nav_contact}</a></nav>
     </aside>
     <main class="content">
       <section class="hero"><p class="eyebrow">${eyebrow}</p><h1>${headline}</h1><p class="lede">${intro}</p></section>
@@ -214,6 +250,52 @@ HTML
   } >"${target}"
 }
 
+render_extra_page() {
+  local target="$1"
+  local title="$2"
+  local intro="$3"
+  local extra="$4"
+  shift 4
+  local item
+  {
+    cat <<HTML
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="${meta_description}">
+  <title>${title} - ${brand}</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body class="layout-${layout} inner-page">
+HTML
+    render_standard_header
+    cat <<HTML
+  <main class="container inner">
+    <p class="eyebrow">${brand}</p>
+    <h1>${title}</h1>
+    <p>${intro}</p>
+    <p>${extra}</p>
+    <ul class="detail-list">
+HTML
+    for item in "$@"; do
+      printf '      <li>%s</li>\n' "${item}"
+    done
+    cat <<HTML
+    </ul>
+    <div class="actions"><a class="button" href="/contact/">${nav_contact}</a></div>
+  </main>
+HTML
+    render_standard_footer
+    cat <<HTML
+</body>
+</html>
+HTML
+  } >"${target}"
+}
+
 render_favicon() {
   local target="$1"
   case "${icon_shape}" in
@@ -238,27 +320,36 @@ SVG
 ensure_static_site() {
   local domain="$1"
   local variant="$2"
+  local profile="${3:-auto}"
+  local force_rewrite="${4:-${FORCE_SITE_REWRITE}}"
   local root="${WEB_ROOT}/${domain}"
-  local brand initial year email seed site_hash theme layout palette
+  local brand initial year email seed site_hash theme layout palette fixed_theme
   local color_bg color_ink color_muted color_accent color_accent2 color_surface color_line
   local radius max_width font_family icon_shape icon_radius
   local eyebrow headline intro anchor nav_primary nav_secondary nav_contact meta_description
+  local nav_extra_href nav_extra_label page_extra_path page_extra_title page_extra_intro page_extra_extra
+  local page_extra_item1 page_extra_item2 page_extra_item3 page_extra_item4
   local section_title section_intro card1_title card1_text card2_title card2_text card3_title card3_text
   local about_title about_text contact_text footer_note email_local
   local metric1 metric1_label metric2 metric2_label metric3 metric3_label metric4 metric4_label
   local page_about_body page_about_extra page_contact_body page_contact_extra
   local not_found_title not_found_text
 
+  if ! validate_static_site_profile "${profile}"; then
+    die "未知的静态站点类型：${profile}（可选：$(static_site_profile_names | paste -sd '|' -)）"
+  fi
+  fixed_theme="$(static_site_profile_theme "${profile}")"
+
   brand="$(site_brand "${domain}")"
   initial="${brand:0:1}"
   year="$(date +%Y)"
 
-  if [[ -f "${root}/index.html" && "${FORCE_SITE_REWRITE}" != "1" ]]; then
+  if [[ -f "${root}/index.html" && "${force_rewrite}" != "1" ]]; then
     info "复用 ${domain} 的静态站"
     return
   fi
 
-  if [[ -d "${root}" && "${FORCE_SITE_REWRITE}" == "1" && -n "${BACKUP_DIR}" ]]; then
+  if [[ -d "${root}" && "${force_rewrite}" == "1" && -n "${BACKUP_DIR}" ]]; then
     cp -a "${root}" "${BACKUP_DIR}/site-${domain}" 2>/dev/null || true
   fi
 
@@ -281,7 +372,11 @@ ensure_static_site() {
     seed="$(date +%s)-$$"
   fi
   site_hash="$(static_site_hash "${domain}|${variant}|${seed}")"
-  theme=$((site_hash % 6))
+  if [[ -n "${fixed_theme}" ]]; then
+    theme="${fixed_theme}"
+  else
+    theme=$((site_hash % 6))
+  fi
   layout=$(((site_hash / 7) % 3))
   palette=$(((site_hash / 13) % 6))
   icon_shape=$(((site_hash / 17) % 3))
@@ -318,6 +413,16 @@ ensure_static_site() {
   page_contact_extra="A short note is enough to start."
   not_found_title="That page is not here."
   not_found_text="The address may have changed, or the page may no longer be available."
+  nav_extra_href="/services/"
+  nav_extra_label="Services"
+  page_extra_path="services"
+  page_extra_title="Services"
+  page_extra_intro="A clear set of services for teams that need product direction and dependable delivery."
+  page_extra_extra="Every engagement is led by the people doing the work, with direct communication from the first conversation to handover."
+  page_extra_item1="Product discovery — framing the problem and choosing what matters."
+  page_extra_item2="Interface design — structured visual systems built around real use."
+  page_extra_item3="Implementation — reliable delivery with enough documentation to keep momentum."
+  page_extra_item4="Handover — clear decisions and reusable foundations for the next team."
 
   case "${theme}" in
     1)
@@ -345,6 +450,16 @@ ensure_static_site() {
       page_contact_extra="We reply to relevant product and support questions directly."
       not_found_title="We could not find that page."
       not_found_text="The link may be old, or the page may have moved. The rest of the site is still available."
+      nav_extra_href="/features/"
+      nav_extra_label="Features"
+      page_extra_path="features"
+      page_extra_title="Features"
+      page_extra_intro="A closer look at the parts of the workspace that keep a team moving."
+      page_extra_extra="Every feature is designed to be discovered in the flow of work, without a separate setup project."
+      page_extra_item1="Shared plans — goals, decisions, and owners stay in one place."
+      page_extra_item2="Quiet automation — routine updates happen without hiding what changed."
+      page_extra_item3="Useful history — search past decisions and carry context into new work."
+      page_extra_item4="Clear exports — take your plans and notes with you in open formats."
       ;;
     2)
       email_local="editors"; anchor="notes"; nav_primary="Notes"; nav_secondary="About"; nav_contact="Contact"
@@ -361,7 +476,7 @@ ensure_static_site() {
       about_text="${brand} collects lessons from building and maintaining digital systems. The emphasis is on things that remain useful after the launch."
       contact_text="Questions or corrections:"
       footer_note="Independent field notes"
-      metric1="2026"; metric1_label="active journal"
+      metric1="${year}"; metric1_label="active journal"
       metric2="3"; metric2_label="broad themes"
       metric3="1"; metric3_label="editor"
       metric4="∞"; metric4_label="open questions"
@@ -371,6 +486,16 @@ ensure_static_site() {
       page_contact_extra="Clear context is more useful than a long introduction."
       not_found_title="This note does not exist."
       not_found_text="The address may be incomplete, or the item may have been removed from the archive."
+      nav_extra_href="/archive/"
+      nav_extra_label="Archive"
+      page_extra_path="archive"
+      page_extra_title="Archive"
+      page_extra_intro="An index of working notes, grouped by the themes that keep returning."
+      page_extra_extra="Each note is short, practical, and written after a real project rather than from a template."
+      page_extra_item1="Operational foundations — deployment, observability, and recovery."
+      page_extra_item2="How teams work — decisions, ownership, and calmer collaboration."
+      page_extra_item3="Tools in practice — software judged by the friction it removes."
+      page_extra_item4="Field notes — lessons captured while a problem is still fresh."
       ;;
     3)
       email_local="contact"; anchor="services"; nav_primary="Services"; nav_secondary="Approach"; nav_contact="Contact"
@@ -397,6 +522,16 @@ ensure_static_site() {
       page_contact_extra="Include the current state and the outcome you are trying to reach."
       not_found_title="The requested page is unavailable."
       not_found_text="The address may be incorrect, or the page may have been retired."
+      nav_extra_href="/engagements/"
+      nav_extra_label="Engagements"
+      page_extra_path="engagements"
+      page_extra_title="Engagements"
+      page_extra_intro="Typical ways a short engagement can help a team regain clarity."
+      page_extra_extra="Work is scoped around a concrete decision or delivery problem, with a written outcome at the end."
+      page_extra_item1="Architecture review — map constraints and simplify the system."
+      page_extra_item2="Delivery recovery — sequence work, surface risk, and reduce competing priorities."
+      page_extra_item3="Operating practice — build habits and guardrails that last after handover."
+      page_extra_item4="Decision record — leave a clear written trail the team can reuse."
       ;;
     4)
       email_local="info"; anchor="products"; nav_primary="Products"; nav_secondary="About"; nav_contact="Contact"
@@ -423,6 +558,16 @@ ensure_static_site() {
       page_contact_extra="Include the product name and a little context so the right person can respond."
       not_found_title="This page could not be found."
       not_found_text="Check the address, or return to the homepage to continue browsing."
+      nav_extra_href="/catalog/"
+      nav_extra_label="Catalog"
+      page_extra_path="catalog"
+      page_extra_title="Catalog"
+      page_extra_intro="A small catalog of tools for communication, planning, and everyday work."
+      page_extra_extra="Products are developed slowly, supported directly, and kept intentionally focused."
+      page_extra_item1="Planning workspace — a shared view of plans, decisions, and ownership."
+      page_extra_item2="Team notes — a quiet place for context that should not get lost."
+      page_extra_item3="Status pages — simple, dependable updates for the people who rely on you."
+      page_extra_item4="Export tools — move your data into open formats whenever you need."
       ;;
     5)
       email_local="support"; anchor="docs"; nav_primary="Documentation"; nav_secondary="About"; nav_contact="Support"
@@ -449,6 +594,16 @@ ensure_static_site() {
       page_contact_extra="Screenshots are useful, but text logs and exact messages are usually better."
       not_found_title="The document could not be found."
       not_found_text="The page may have moved, or the link may point to an older version."
+      nav_extra_href="/guides/"
+      nav_extra_label="Guides"
+      page_extra_path="guides"
+      page_extra_title="Guides"
+      page_extra_intro="Practical walkthroughs for getting set up and handling common tasks."
+      page_extra_extra="The guides assume no prior knowledge and link to the reference when a detail matters."
+      page_extra_item1="Installation and first configuration — get to a working setup quickly."
+      page_extra_item2="Common workflows — step-by-step examples for everyday tasks."
+      page_extra_item3="Configuration reference — options, limits, and behaviour in plain language."
+      page_extra_item4="Troubleshooting — check the usual causes before opening a support request."
       ;;
   esac
 
@@ -463,7 +618,7 @@ ensure_static_site() {
     *) color_bg="#f1eef7"; color_ink="#211d2b"; color_muted="#6d657a"; color_accent="#604a8a"; color_accent2="#b45d74"; color_surface="#fbf9ff"; color_line="#d8d1e5"; radius="8px"; max_width="1140"; font_family='Inter,ui-sans-serif,system-ui,-apple-system,sans-serif' ;;
   esac
 
-  install -d -m 0755 "${root}/assets" "${root}/about" "${root}/contact"
+  install -d -m 0755 "${root}/assets" "${root}/about" "${root}/contact" "${root}/${page_extra_path}"
   render_site_css >"${root}/assets/site.css"
 
   case "${layout}" in
@@ -474,6 +629,8 @@ ensure_static_site() {
 
   render_inner_page "${root}/about/index.html" "${nav_secondary}" "${page_about_body}" "${page_about_extra}" 0
   render_inner_page "${root}/contact/index.html" "${nav_contact}" "${page_contact_body}" "${page_contact_extra}" 1
+  render_extra_page "${root}/${page_extra_path}/index.html" "${page_extra_title}" "${page_extra_intro}" "${page_extra_extra}" \
+    "${page_extra_item1}" "${page_extra_item2}" "${page_extra_item3}" "${page_extra_item4}"
 
   cat >"${root}/404.html" <<HTML
 <!doctype html>
@@ -527,6 +684,7 @@ ROBOTS
   <url><loc>https://${domain}/</loc><lastmod>$(date -u +%F)</lastmod></url>
   <url><loc>https://${domain}/about/</loc><lastmod>$(date -u +%F)</lastmod></url>
   <url><loc>https://${domain}/contact/</loc><lastmod>$(date -u +%F)</lastmod></url>
+  <url><loc>https://${domain}/${page_extra_path}/</loc><lastmod>$(date -u +%F)</lastmod></url>
 </urlset>
 SITEMAP
 
@@ -539,7 +697,7 @@ Preferred-Languages: en
 SECURITY
   fi
 
-  chmod 0755 "${root}" "${root}/assets" "${root}/about" "${root}/contact"
+  chmod 0755 "${root}" "${root}/assets" "${root}/about" "${root}/contact" "${root}/${page_extra_path}"
   find "${root}" -type d -exec chmod 0755 {} +
   find "${root}" -type f -exec chmod 0644 {} +
 }
