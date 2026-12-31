@@ -2087,6 +2087,9 @@ test_naiveproxy_config_and_scope() {
     mkdir -p "${CADDY_CONFIG_DIR}" "${clients}" "$(dirname "${CADDY_SERVICE_FILE}")"
     render_caddy_naivefile >/dev/null
     grep -Fq 'forward_proxy {' "${CADDY_CONFIG}" || fail "caddy forward_proxy missing"
+    grep -Fq 'auto_https off' "${CADDY_CONFIG}" || fail "caddy auto_https must be disabled"
+    grep -Fq 'storage file_system /var/lib/caddy-naive' "${CADDY_CONFIG}" || fail "caddy storage must be writable"
+    grep -Fq 'persist_config off' "${CADDY_CONFIG}" || fail "caddy persist_config must be off"
     grep -Fq 'basic_auth alice 0123456789abcdef' "${CADDY_CONFIG}" || fail "caddy basic_auth missing"
     grep -Fq 'probe_resistance' "${CADDY_CONFIG}" || fail "caddy probe_resistance missing"
     if grep -Fq 'upstream' "${CADDY_CONFIG}"; then fail "caddy config must not point at a local naive backend"; fi
@@ -2096,6 +2099,7 @@ test_naiveproxy_config_and_scope() {
     grep -Fq 'naive://alice:' "${clients}/naive-n.example.com.uri" || fail "naive client uri missing"
     write_caddy_service
     grep -Fq "ExecStart=${CADDY_BIN} run --config ${CADDY_CONFIG} --adapter caddyfile" "${CADDY_SERVICE_FILE}" || fail "caddy service ExecStart invalid"
+    grep -Fq 'Environment=HOME=/var/lib/caddy-naive' "${CADDY_SERVICE_FILE}" || fail "caddy service HOME invalid"
     if grep -Fq 'naive-server' "${CADDY_SERVICE_FILE}"; then fail "caddy service must not reference naive-server"; fi
     cp "${new_state}" "${state}"
     STATE_FILE="${state}"

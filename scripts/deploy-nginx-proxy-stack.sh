@@ -1823,6 +1823,15 @@ port_is_listening() {
   grep -Eq "(^|:)${port}$" < <(ss -lntH 2>/dev/null | awk '{print $4}')
 }
 
+wait_for_port_listening() {
+  local port="$1" timeout="${2:-20}" waited=0
+  while ! port_is_listening "${port}"; do
+    ((waited < timeout)) || return 1
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
 udp_port_is_listening() {
   local port="$1"
   grep -Eq "(^|:)${port}$" < <(ss -Hlun 2>/dev/null | awk '{print $4}')
@@ -2070,14 +2079,14 @@ install_sing_box_binary() {
 }
 
 caddy_naive_installed_version() {
-  "${CADDY_BIN}" version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+-naive[0-9]+' | head -n 1 || true
+  "${CADDY_BIN}" version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true
 }
 
 install_caddy_naive_binary() {
-  local installed_version=""
+  local installed_version="" required_core="${CADDY_NAIVE_VERSION%%-naive*}"
   if [[ -x "${CADDY_BIN}" && "${FORCE_CADDY_INSTALL}" != "1" ]]; then
     installed_version="$(caddy_naive_installed_version)"
-    if [[ "${installed_version#v}" == "${CADDY_NAIVE_VERSION#v}" ]]; then
+    if [[ -n "${installed_version}" && "${installed_version#v}" == "${required_core#v}" ]]; then
       info "复用现有 Caddy NaiveProxy：${CADDY_NAIVE_VERSION}"
       return
     fi
@@ -2849,6 +2858,9 @@ render_caddy_naivefile() {
   tmp="$(mktemp "${CADDY_CONFIG_DIR}/.Caddyfile.XXXXXX")"
   cat >"${tmp}" <<CADDY_NAIVE
 {
+  auto_https off
+  storage file_system /var/lib/caddy-naive
+  persist_config off
   order forward_proxy before file_server
   log {
     exclude http.log.error
@@ -2889,6 +2901,7 @@ Wants=network-online.target
 Type=simple
 User=root
 Group=root
+Environment=HOME=/var/lib/caddy-naive
 ExecStart=${CADDY_BIN} run --config ${CADDY_CONFIG} --adapter caddyfile
 Restart=on-failure
 RestartSec=2s
@@ -5359,7 +5372,7 @@ run_naiveproxy_install() {
   systemctl restart "${CADDY_SERVICE_NAME}.service"
   systemctl is-active --quiet "${CADDY_SERVICE_NAME}.service" \
     || die "Caddy NaiveProxy 服务未运行。"
-  port_is_listening 443 || die "Caddy HTTPS 443 未监听。"
+  wait_for_port_listening 443 20 || die "Caddy HTTPS 443 未监听。"
   install -m 0600 "${NEW_STATE_FILE}" "${STATE_FILE}"
   install_certbot_hook
   INSTALL_COMMITTED=1
