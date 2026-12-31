@@ -67,28 +67,16 @@ SNELL_SERVICE_NAME="${SNELL_SERVICE_NAME:-snell-server}"
 SNELL_SERVICE_FILE="${SNELL_SERVICE_FILE:-/etc/systemd/system/${SNELL_SERVICE_NAME}.service}"
 SNELL_USER="${SNELL_USER:-snell}"
 SNELL_VERSION="v5.0.1"
-NAIVE_BIN="${NAIVE_BIN:-/usr/local/bin/naive-server}"
-NAIVE_CONFIG_DIR="${NAIVE_CONFIG_DIR:-/etc/naiveproxy}"
-NAIVE_CONFIG="${NAIVE_CONFIG:-${NAIVE_CONFIG_DIR}/server.json}"
-NAIVE_SERVICE_NAME="naiveproxy"
-NAIVE_SERVICE_FILE="/etc/systemd/system/${NAIVE_SERVICE_NAME}.service"
-NAIVE_USER="naiveproxy"
-NAIVE_VERSION="${NAIVE_VERSION:-v154.0.8037.49-5}"
 CADDY_NAIVE_VERSION="${CADDY_NAIVE_VERSION:-v2.11.7-naive2}"
 CADDY_BIN="${CADDY_BIN:-/usr/local/bin/caddy-naive}"
 CADDY_CONFIG_DIR="${CADDY_CONFIG_DIR:-/etc/caddy-naive}"
 CADDY_CONFIG="${CADDY_CONFIG:-${CADDY_CONFIG_DIR}/Caddyfile}"
-CADDY_SERVICE_NAME="caddy-naive"
-CADDY_SERVICE_FILE="/etc/systemd/system/${CADDY_SERVICE_NAME}.service"
-CADDY_USER="caddy-naive"
-NAIVE_PORT_EXPLICIT=0
-[[ -n "${NAIVE_PORT:-}" ]] && NAIVE_PORT_EXPLICIT=1
-NAIVE_PORT="${NAIVE_PORT:-8449}"
+CADDY_SERVICE_NAME="${CADDY_SERVICE_NAME:-caddy-naive}"
+CADDY_SERVICE_FILE="${CADDY_SERVICE_FILE:-/etc/systemd/system/${CADDY_SERVICE_NAME}.service}"
 NAIVE_DOMAIN="${NAIVE_DOMAIN:-}"
 NAIVE_USERNAME="${NAIVE_USERNAME:-}"
 NAIVE_PASSWORD="${NAIVE_PASSWORD:-}"
 ROTATE_NAIVE_PASSWORD="${ROTATE_NAIVE_PASSWORD:-0}"
-FORCE_NAIVE_INSTALL="${FORCE_NAIVE_INSTALL:-0}"
 FORCE_CADDY_INSTALL="${FORCE_CADDY_INSTALL:-0}"
 CLIENT_DIR="/root/proxy-stack-clients"
 WEB_ROOT="${WEB_ROOT:-/var/www}"
@@ -363,13 +351,11 @@ Snell 使用官方 v5.0.1 服务端，监听独立端口，不走 Nginx 443 SNI 
   FORCE_XRAY_INSTALL=0|1
   FORCE_SING_BOX_INSTALL=0|1
   FORCE_SNELL_INSTALL=0|1
-  FORCE_NAIVE_INSTALL=0|1
   FORCE_CADDY_INSTALL=0|1
   NAIVE_DOMAIN
   NAIVE_USERNAME
   NAIVE_PASSWORD
   ROTATE_NAIVE_PASSWORD=0|1
-  NAIVE_VERSION=v154.0.8037.49-5
   CADDY_NAIVE_VERSION=v2.11.7-naive2
   REPAIR_EXISTING=0|1
   INSTALL_CLI=0|1
@@ -607,10 +593,6 @@ validate_ports() {
   if state_has_node snell; then
     port_specs+=("Snell:$(state_port_or_default snell "${SNELL_PORT}")")
   fi
-  if install_uses_protocol naiveproxy; then
-    port_specs+=("NaiveProxy:$(state_port_or_default naiveproxy "${NAIVE_PORT}")")
-  fi
-
   local spec label port
   local seen_ports=" "
   for spec in "${port_specs[@]}"; do
@@ -714,12 +696,8 @@ validate_flags() {
     || die "NAIVE_PASSWORD 长度必须为 12-128，且只能包含字母、数字和._~!@%+=:-。"
   [[ "${ROTATE_NAIVE_PASSWORD}" == "0" || "${ROTATE_NAIVE_PASSWORD}" == "1" ]] \
     || die "ROTATE_NAIVE_PASSWORD 只能是 0 或 1。"
-  [[ "${FORCE_NAIVE_INSTALL}" == "0" || "${FORCE_NAIVE_INSTALL}" == "1" ]] \
-    || die "FORCE_NAIVE_INSTALL 只能是 0 或 1。"
   [[ "${FORCE_CADDY_INSTALL}" == "0" || "${FORCE_CADDY_INSTALL}" == "1" ]] \
     || die "FORCE_CADDY_INSTALL 只能是 0 或 1。"
-  [[ "${NAIVE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] \
-    || die "NAIVE_VERSION 必须是 vx.y.z.w-n 格式。"
   [[ "${CADDY_NAIVE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+-naive[0-9]+$ ]] \
     || die "CADDY_NAIVE_VERSION 必须是 vx.y.z-naiveN 格式。"
   [[ "${ROTATE_SNELL_PSK}" == "0" || "${ROTATE_SNELL_PSK}" == "1" ]] \
@@ -1409,14 +1387,20 @@ detect_snell_public_ipv4() {
 }
 
 require_naiveproxy_exclusive_host() {
-  local service
+  local service allow_own_caddy=0
   if [[ -f "${STATE_FILE}" ]] && jq -e '
     (.xhttp != null) or (.reality != null) or (.xhttp_reality != null) or
     (.anytls != null) or (.snell != null)
   ' "${STATE_FILE}" >/dev/null 2>&1; then
     die "检测到已安装的其它协议。NaiveProxy 使用 Caddy 独占公网 443，请先卸载现有节点：sudo kp uninstall all --yes"
   fi
+  if [[ -f "${STATE_FILE}" ]] && jq -e '.naiveproxy != null' "${STATE_FILE}" >/dev/null 2>&1; then
+    allow_own_caddy=1
+  fi
   for service in nginx apache2 httpd haproxy caddy caddy-naive xray.service sing-box.service; do
+    if [[ "${service}" == "caddy-naive" && "${allow_own_caddy}" == "1" ]]; then
+      continue
+    fi
     if systemctl is-active --quiet "${service}" 2>/dev/null; then
       die "检测到 ${service} 正在运行。NaiveProxy 需要 Caddy 独占公网 443，请先停止并卸载旧服务。"
     fi
@@ -1483,7 +1467,8 @@ install_naiveproxy_dependencies() {
   apt-get update -y
   DEBIAN_FRONTEND=noninteractive apt-get install -y \
     ca-certificates curl jq xz-utils openssl iproute2 util-linux
-  install -d -m 0700 "${CLIENT_DIR}" "${NAIVE_CONFIG_DIR}" "${CADDY_CONFIG_DIR}"
+  install -d -m 0700 "${CLIENT_DIR}" "${CADDY_CONFIG_DIR}"
+  install -d -m 0755 /var/lib/caddy-naive /var/log/caddy-naive
 }
 
 install_snell_dependencies() {
@@ -1562,8 +1547,6 @@ create_naiveproxy_backup() {
   install -d -m 0700 "${BACKUP_ROOT}" "${BACKUP_ROOT}/naive"
   BACKUP_DIR="$(mktemp -d "${BACKUP_ROOT}/${stamp}.XXXXXX")"
   [[ -f "${STATE_FILE}" ]] && cp -a "${STATE_FILE}" "${BACKUP_DIR}/state.json"
-  [[ -f "${NAIVE_CONFIG}" ]] && cp -a "${NAIVE_CONFIG}" "${BACKUP_DIR}/naive/server.json"
-  [[ -f "${NAIVE_SERVICE_FILE}" ]] && cp -a "${NAIVE_SERVICE_FILE}" "${BACKUP_DIR}/naive/naiveproxy.service"
   [[ -f "${CADDY_CONFIG}" ]] && cp -a "${CADDY_CONFIG}" "${BACKUP_DIR}/naive/Caddyfile"
   [[ -f "${CADDY_SERVICE_FILE}" ]] && cp -a "${CADDY_SERVICE_FILE}" "${BACKUP_DIR}/naive/caddy-naive.service"
   if [[ -d "${CLIENT_DIR}" ]]; then
@@ -1581,10 +1564,7 @@ restore_naiveproxy_backup() {
   local backup_file
   warn "NaiveProxy 部署失败，正在从 ${BACKUP_DIR} 回滚。"
   systemctl disable --now "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-  systemctl disable --now "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-  restore_file_from_backup "${BACKUP_DIR}/naive/server.json" "${NAIVE_CONFIG}"
   restore_file_from_backup "${BACKUP_DIR}/naive/Caddyfile" "${CADDY_CONFIG}"
-  restore_file_from_backup "${BACKUP_DIR}/naive/naiveproxy.service" "${NAIVE_SERVICE_FILE}"
   restore_file_from_backup "${BACKUP_DIR}/naive/caddy-naive.service" "${CADDY_SERVICE_FILE}"
   restore_file_from_backup "${BACKUP_DIR}/state.json" "${STATE_FILE}"
   install -d -m 0700 "${CLIENT_DIR}"
@@ -1599,8 +1579,6 @@ restore_naiveproxy_backup() {
   systemctl daemon-reload >/dev/null 2>&1 || true
   if [[ -f "${STATE_FILE}" ]] && jq -e '.naiveproxy != null' "${STATE_FILE}" >/dev/null 2>&1; then
     systemctl enable "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl enable "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl restart "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || warn "旧 NaiveProxy 服务恢复失败。"
     systemctl restart "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || warn "旧 Caddy NaiveProxy 服务恢复失败。"
   fi
   warn "NaiveProxy 回滚完成；备份仍保留在 ${BACKUP_DIR}。"
@@ -1828,27 +1806,6 @@ ensure_sing_box_user() {
   fi
   install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CONFIG_DIR}"
   ensure_sing_box_cert_dir
-}
-
-ensure_naive_user() {
-  if ! getent group "${NAIVE_USER}" >/dev/null 2>&1; then
-    groupadd --system "${NAIVE_USER}"
-  fi
-  if ! id -u "${NAIVE_USER}" >/dev/null 2>&1; then
-    useradd --system --gid "${NAIVE_USER}" --home-dir /nonexistent --shell /usr/sbin/nologin "${NAIVE_USER}"
-  fi
-  install -d -m 0750 -o root -g "${NAIVE_USER}" "${NAIVE_CONFIG_DIR}"
-}
-
-ensure_caddy_user() {
-  if ! getent group "${CADDY_USER}" >/dev/null 2>&1; then
-    groupadd --system "${CADDY_USER}"
-  fi
-  if ! id -u "${CADDY_USER}" >/dev/null 2>&1; then
-    useradd --system --gid "${CADDY_USER}" --home-dir /nonexistent --shell /usr/sbin/nologin "${CADDY_USER}"
-  fi
-  install -d -m 0750 -o root -g "${CADDY_USER}" "${CADDY_CONFIG_DIR}"
-  install -d -m 0755 /var/lib/caddy-naive /var/log/caddy-naive
 }
 
 ensure_snell_user() {
@@ -2112,50 +2069,8 @@ install_sing_box_binary() {
   install -m 0755 "${sing_box_bin}" "${SING_BOX_BIN}"
 }
 
-naive_installed_version() {
-  "${NAIVE_BIN}" --version 2>&1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-[0-9]+' | head -n 1 || true
-}
-
 caddy_naive_installed_version() {
   "${CADDY_BIN}" version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+-naive[0-9]+' | head -n 1 || true
-}
-
-install_naive_binary() {
-  local installed_version=""
-  if [[ -x "${NAIVE_BIN}" && "${FORCE_NAIVE_INSTALL}" != "1" ]]; then
-    installed_version="$(naive_installed_version)"
-    if [[ "${installed_version}" == "${NAIVE_VERSION#v}" ]]; then
-      info "复用现有 NaiveProxy：${NAIVE_VERSION}"
-      return
-    fi
-    warn "现有 NaiveProxy ${installed_version:-unknown} 不是要求的 ${NAIVE_VERSION}，将安装固定版本。"
-  fi
-
-  local arch asset_url digest archive unpack_dir naive_bin
-  case "$(uname -m)" in
-    x86_64|amd64)
-      arch="x64"
-      digest="80214dfea1767f6ecf63a3a79dc9f48b203460f51abc609357fff48dd5844c7d"
-      ;;
-    aarch64|arm64)
-      arch="arm64"
-      digest="8f4d917fa39a5d8cf1c17fc12ffd99ba84c015b62b43461d09cc074ca4114d8d"
-      ;;
-    *) die "NaiveProxy 不支持当前 CPU 架构：$(uname -m)";;
-  esac
-  archive="${TMP_RUNTIME}/naiveproxy-linux-${arch}.tar.xz"
-  asset_url="https://github.com/klzgrad/naiveproxy/releases/download/${NAIVE_VERSION}/naiveproxy-${NAIVE_VERSION}-linux-${arch}.tar.xz"
-  info "下载并校验 NaiveProxy ${NAIVE_VERSION}"
-  curl -fL --retry 3 --connect-timeout 15 -o "${archive}" "${asset_url}" \
-    || die "NaiveProxy 服务端下载失败。"
-  printf '%s %s\n' "${digest}" "${archive}" | sha256sum -c - >/dev/null \
-    || die "NaiveProxy 服务端 SHA-256 校验失败。"
-  unpack_dir="${TMP_RUNTIME}/naive-unpack"
-  install -d -m 0700 "${unpack_dir}"
-  tar -xJf "${archive}" -C "${unpack_dir}"
-  naive_bin="$(find "${unpack_dir}" -type f -name naive -perm -111 | head -n 1)"
-  [[ -n "${naive_bin}" ]] || die "NaiveProxy 压缩包中没有找到 naive 可执行文件。"
-  install -m 0755 "${naive_bin}" "${NAIVE_BIN}"
 }
 
 install_caddy_naive_binary() {
@@ -2873,8 +2788,8 @@ prepare_snell_node() {
 }
 
 prepare_naiveproxy_node() {
-  local existing existing_domain existing_username existing_password existing_name existing_port
-  local domain username password node_name port node_json other_domain
+  local existing existing_domain existing_username existing_password existing_name
+  local domain username password node_name node_json other_domain
   existing="$(jq -c '.naiveproxy // null' "${NEW_STATE_FILE}")"
   existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
   domain="${NAIVE_DOMAIN:-${existing_domain}}"
@@ -2892,7 +2807,6 @@ prepare_naiveproxy_node() {
   existing_username="$(jq -r 'if . == null then empty else .username // empty end' <<<"${existing}")"
   existing_password="$(jq -r 'if . == null then empty else .password // empty end' <<<"${existing}")"
   existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
-  existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
 
   if [[ -n "${existing_username}" ]]; then
     [[ -z "${NAIVE_USERNAME}" || "${NAIVE_USERNAME}" == "${existing_username}" ]] \
@@ -2914,14 +2828,6 @@ prepare_naiveproxy_node() {
   validate_naive_password "${password}" \
     || die "NaiveProxy 密码长度必须为 12-128，且只能包含字母、数字和._~!@%+=:-。"
 
-  if [[ "${existing_port}"   != "0" && "${NAIVE_PORT_EXPLICIT}" == "1" && "${NAIVE_PORT}"   != "${existing_port}" ]]; then
-    die "NaiveProxy 已使用端口 ${existing_port}，不能直接改为 ${NAIVE_PORT}；请先迁移节点。"
-  fi
-  port="${existing_port}"
-  if [[ "${port}" == "0" ]]; then
-    port="${NAIVE_PORT}"
-  fi
-  validate_port "${port}" || die "NaiveProxy 后端端口不合法：${port}"
   node_name="${existing_name:-NAIVE-$(site_brand "${domain}")}"
 
   node_json="$(jq -n \
@@ -2929,38 +2835,17 @@ prepare_naiveproxy_node() {
     --arg username "${username}" \
     --arg password "${password}" \
     --arg node_name "${node_name}" \
-    --argjson port "${port}" \
-    '{domain:$domain, username:$username, password:$password, node_name:$node_name, port:$port, site_profile:"advisory", site_variant:5}')"
+    '{domain:$domain, username:$username, password:$password, node_name:$node_name, site_profile:"advisory", site_variant:5}')"
   set_new_state_node "naiveproxy" "${node_json}"
 }
 
-render_naive_server_json() {
-  local node username password port
-  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
-  [[ -n "${node}" ]] || return 0
-  username="$(jq -r '.username' <<<"${node}")"
-  password="$(jq -r '.password' <<<"${node}")"
-  port="$(jq -r '.port' <<<"${node}")"
-  jq -n \
-    --arg username "${username}" \
-    --arg password "${password}" \
-    --argjson port "${port}" \
-    '{
-      listen: "127.0.0.1:\($port)",
-      proxy: "https://\($username):\($password)@127.0.0.1:443"
-    }' >"${NAIVE_CONFIG}"
-  chmod 0600 "${NAIVE_CONFIG}"
-  info "已写入 NaiveProxy 服务端配置 ${NAIVE_CONFIG}"
-}
-
 render_caddy_naivefile() {
-  local node domain username password port
+  local node domain username password tmp
   node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
   username="$(jq -r '.username' <<<"${node}")"
   password="$(jq -r '.password' <<<"${node}")"
-  port="$(jq -r '.port' <<<"${node}")"
   tmp="$(mktemp "${CADDY_CONFIG_DIR}/.Caddyfile.XXXXXX")"
   cat >"${tmp}" <<CADDY_NAIVE
 {
@@ -2978,7 +2863,6 @@ render_caddy_naivefile() {
     hide_ip
     hide_via
     probe_resistance
-    upstream https://127.0.0.1:${port}
   }
   file_server {
     root ${WEB_ROOT}/${domain}
@@ -2990,42 +2874,14 @@ CADDY_NAIVE
   info "已写入 Caddy NaiveProxy 配置 ${CADDY_CONFIG}"
 }
 
-write_naive_service() {
-  local tmp
-  tmp="$(mktemp "/etc/systemd/system/.${NAIVE_SERVICE_NAME}.XXXXXX")"
-  cat >"${tmp}" <<NAIVE_SERVICE
-[Unit]
-Description=NaiveProxy server
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=${NAIVE_USER}
-Group=${NAIVE_USER}
-ExecStart=${NAIVE_BIN} ${NAIVE_CONFIG}
-Restart=on-failure
-RestartSec=2s
-NoNewPrivileges=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectSystem=strict
-ProtectHome=true
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-NAIVE_SERVICE
-  chmod 0600 "${tmp}"
-  mv -f "${tmp}" "${NAIVE_SERVICE_FILE}"
-}
-
 write_caddy_service() {
-  local tmp
-  tmp="$(mktemp "/etc/systemd/system/.${CADDY_SERVICE_NAME}.XXXXXX")"
+  local tmp service_dir
+  service_dir="$(dirname "${CADDY_SERVICE_FILE}")"
+  install -d -m 0755 "${service_dir}"
+  tmp="$(mktemp "${service_dir}/.${CADDY_SERVICE_NAME}.XXXXXX")"
   cat >"${tmp}" <<CADDY_SERVICE
 [Unit]
-Description=Caddy NaiveProxy frontend
+Description=Caddy NaiveProxy server
 After=network-online.target
 Wants=network-online.target
 
@@ -3049,42 +2905,6 @@ WantedBy=multi-user.target
 CADDY_SERVICE
   chmod 0600 "${tmp}"
   mv -f "${tmp}" "${CADDY_SERVICE_FILE}"
-}
-
-render_naive_yaml() {
-  local node domain username password node_name node_name_yaml
-  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
-  [[ -n "${node}" ]] || return 0
-  domain="$(jq -r '.domain' <<<"${node}")"
-  username="$(jq -r '.username' <<<"${node}")"
-  password="$(jq -r '.password' <<<"${node}")"
-  node_name="$(jq -r '.node_name' <<<"${node}")"
-  node_name_yaml="$(jq -Rn --arg value "${node_name}" '$value')"
-  cat <<NAIVE_YAML
-  - name: ${node_name_yaml}
-    type: naive
-    server: ${domain}
-    port: 443
-    username: ${username}
-    password: ${password}
-    udp-over-tcp: true
-    skip-cert-verify: false
-NAIVE_YAML
-}
-
-write_naive_client() {
-  local node domain file tmp
-  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
-  [[ -n "${node}" ]] || return 0
-  domain="$(jq -r '.domain' <<<"${node}")"
-  file="${CLIENT_DIR}/naive-${domain}.yaml"
-  tmp="$(mktemp "${CLIENT_DIR}/.naive.XXXXXX")"
-  {
-    printf 'proxies:\n'
-    render_naive_yaml
-  } >"${tmp}"
-  chmod 0600 "${tmp}"
-  mv -f "${tmp}" "${file}"
 }
 
 render_xhttp_nginx() {
@@ -3780,15 +3600,13 @@ render_naiveproxy_surge_line() {
 }
 
 write_naiveproxy_config() {
-  local node domain username password port file tmp
+  local node domain username password file tmp
   node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
   [[ -n "${node}" ]] || return 0
   domain="$(jq -r '.domain' <<<"${node}")"
   username="$(jq -r '.username' <<<"${node}")"
   password="$(jq -r '.password' <<<"${node}")"
-  port="$(jq -r '.port' <<<"${node}")"
   validate_domain "${domain}" || die "NaiveProxy 状态中的域名不合法。"
-  validate_port "${port}" || die "NaiveProxy 状态中的端口不合法。"
   validate_naive_username "${username}" || die "NaiveProxy 状态中的用户名不合法。"
   validate_naive_password "${password}" || die "NaiveProxy 状态中的密码不合法。"
   file="${CLIENT_DIR}/naive-${domain}.yaml"
@@ -5022,12 +4840,10 @@ show_doctor() {
   if [[ -f "${STATE_FILE}" ]] && jq -e '.naiveproxy != null' "${STATE_FILE}" >/dev/null 2>&1; then
     for cmd in jq openssl systemctl curl ss; do doctor_command "${cmd}"; done
     domain="$(jq -r '.naiveproxy.domain' "${STATE_FILE}")"
-    state_anytls_port="$(jq -r '.naiveproxy.port' "${STATE_FILE}")"
-    if [[ -x "${NAIVE_BIN}" ]] && [[ -x "${CADDY_BIN}" ]]; then doctor_ok "NaiveProxy 二进制可用"; else doctor_fail "NaiveProxy 二进制缺失"; fi
-    if systemctl is-active --quiet "${NAIVE_SERVICE_NAME}.service"; then doctor_ok "NaiveProxy 服务运行中"; else doctor_fail "NaiveProxy 服务未运行"; fi
-    if systemctl is-active --quiet "${CADDY_SERVICE_NAME}.service"; then doctor_ok "Caddy 服务运行中"; else doctor_fail "Caddy 服务未运行"; fi
+    if [[ -x "${CADDY_BIN}" ]]; then doctor_ok "Caddy NaiveProxy 二进制可用"; else doctor_fail "Caddy NaiveProxy 二进制缺失"; fi
+    if systemctl is-active --quiet "${CADDY_SERVICE_NAME}.service"; then doctor_ok "Caddy NaiveProxy 服务运行中"; else doctor_fail "Caddy NaiveProxy 服务未运行"; fi
     if grep -Fq "forward_proxy" "${CADDY_CONFIG}" 2>/dev/null; then doctor_ok "Caddy forward_proxy 配置存在"; else doctor_fail "Caddy forward_proxy 配置缺失"; fi
-    if port_is_listening "${state_anytls_port}"; then doctor_ok "NaiveProxy 后端监听正常：${state_anytls_port}"; else doctor_fail "NaiveProxy 后端未监听：${state_anytls_port}"; fi
+    if "${CADDY_BIN}" validate --config "${CADDY_CONFIG}" --adapter caddyfile >/dev/null 2>&1; then doctor_ok "Caddy NaiveProxy 配置校验通过"; else doctor_fail "Caddy NaiveProxy 配置校验失败"; fi
     if port_is_listening 443; then doctor_ok "Caddy HTTPS 443 监听正常"; else doctor_fail "Caddy HTTPS 443 未监听"; fi
     doctor_certificate naiveproxy "${domain}"
     doctor_https_fallback naiveproxy "${domain}"
@@ -5347,7 +5163,7 @@ show_status() {
       "SNELL\n  服务器: \(.snell.host):\(.snell.port)\n  协议版本: v\(.snell.version // 5)\n  PSK: \(secret(.snell.psk))"
     else "SNELL\n 未安装" end,
     if.naiveproxy!= null then
-      "NAIVEPROXY\n 域名: \(.naiveproxy.domain)\n 用户名: \(.naiveproxy.username)\n 密码: \(secret(.naiveproxy.password))\n 后端端口: \(.naiveproxy.port)\n 公网入口: Caddy HTTPS 443"
+      "NAIVEPROXY\n 域名: \(.naiveproxy.domain)\n 用户名: \(.naiveproxy.username)\n 密码: \(secret(.naiveproxy.password))\n 公网入口: Caddy HTTPS 443"
     else "NAIVEPROXY\n 未安装" end
   ' "${STATE_FILE}"
 
@@ -5357,7 +5173,6 @@ show_status() {
   printf '%s: %s\n' "${XRAY_SERVICE_NAME}" "$(systemctl is-active "${XRAY_SERVICE_NAME}.service" 2>/dev/null || true)"
   printf '%s: %s\n' "${SING_BOX_SERVICE_NAME}" "$(systemctl is-active "${SING_BOX_SERVICE_NAME}.service" 2>/dev/null || true)"
   printf '%s: %s\n' "${SNELL_SERVICE_NAME}" "$(systemctl is-active "${SNELL_SERVICE_NAME}.service" 2>/dev/null || true)"
-  printf '%s: %s\n' "${NAIVE_SERVICE_NAME}" "$(systemctl is-active "${NAIVE_SERVICE_NAME}.service" 2>/dev/null || true)"
   printf '%s: %s\n' "${CADDY_SERVICE_NAME}" "$(systemctl is-active "${CADDY_SERVICE_NAME}.service" 2>/dev/null || true)"
   printf 'certbot.timer: %s\n' "$(systemctl is-active certbot.timer 2>/dev/null || true)"
 
@@ -5376,7 +5191,7 @@ show_status() {
     local port port_regex
     while IFS= read -r port; do
       [[ -n "${port}" ]] && ports+=("${port}")
-    done < <(jq -r '[.https_port, .https_fallback_port, .anytls_relay_port, .xhttp.port, .reality.port, .xhttp_reality.port, .anytls.port, .snell.port,.naiveproxy.port][] | select(. != null) | tostring' "${STATE_FILE}")
+    done < <(jq -r '[.https_port, .https_fallback_port, .anytls_relay_port, .xhttp.port, .reality.port, .xhttp_reality.port, .anytls.port, .snell.port][] | select(. != null) | tostring' "${STATE_FILE}")
     port_regex="$(printf '%s\n' "${ports[@]}" | sort -u | paste -sd '|' -)"
     ss -lntp | awk -v ports="${port_regex}" 'NR == 1 || $4 ~ ":(" ports ")$"'
   fi
@@ -5514,14 +5329,8 @@ run_naiveproxy_install() {
   resolve_domains
   prepare_naiveproxy_node
 
-  local port domain
+  local domain
   domain="$(jq -r '.naiveproxy.domain' "${NEW_STATE_FILE}")"
-  port="$(jq -r '.naiveproxy.port' "${NEW_STATE_FILE}")"
-  if port_is_listening "${port}" \
-    && ! { systemctl is-active --quiet "${NAIVE_SERVICE_NAME}.service" 2>/dev/null \
-      && [[ -f "${NAIVE_CONFIG}" ]]; }; then
-    die "NaiveProxy 后端端口 ${port} 已被占用。"
-  fi
   if port_is_listening 443 \
     && ! { systemctl is-active --quiet "${CADDY_SERVICE_NAME}.service" 2>/dev/null \
       && [[ -f "${CADDY_CONFIG}" ]]; }; then
@@ -5529,31 +5338,27 @@ run_naiveproxy_install() {
   fi
 
   TMP_RUNTIME="$(mktemp -d)"
-  install_naive_binary
   install_caddy_naive_binary
-  ensure_naive_user
-  ensure_caddy_user
   ensure_certificate "${domain}"
   ensure_static_site "${domain}" 5 advisory 1
-  render_naive_server_json
   render_caddy_naivefile
-  write_naive_service
+  "${CADDY_BIN}" fmt --overwrite "${CADDY_CONFIG}" >/dev/null 2>&1 || warn "Caddyfile 格式化失败，继续使用原配置。"
   write_caddy_service
-  write_naive_client
+  write_naiveproxy_config
 
   if ! "${CADDY_BIN}" validate --config "${CADDY_CONFIG}" --adapter caddyfile; then
     die "Caddy NaiveProxy 配置校验失败"
   fi
+
+  systemctl disable --now naiveproxy.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/naiveproxy.service /etc/naiveproxy/server.json
+  rmdir /etc/naiveproxy 2>/dev/null || true
+
   systemctl daemon-reload
-  systemctl enable "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1
-  systemctl restart "${NAIVE_SERVICE_NAME}.service"
   systemctl enable "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1
   systemctl restart "${CADDY_SERVICE_NAME}.service"
-  systemctl is-active --quiet "${NAIVE_SERVICE_NAME}.service" \
-    || die "NaiveProxy 服务未运行。"
   systemctl is-active --quiet "${CADDY_SERVICE_NAME}.service" \
     || die "Caddy NaiveProxy 服务未运行。"
-  port_is_listening "${port}" || die "NaiveProxy 后端端口未监听。"
   port_is_listening 443 || die "Caddy HTTPS 443 未监听。"
   install -m 0600 "${NEW_STATE_FILE}" "${STATE_FILE}"
   install_certbot_hook
@@ -5569,10 +5374,9 @@ run_naiveproxy_install() {
   echo "================ NaiveProxy 部署完成 ================"
   echo "域名: ${domain}"
   echo "公网入口: Caddy HTTPS 443"
-  echo "后端: 127.0.0.1:${port}"
   echo "客户端配置: ${CLIENT_DIR}/naive-${domain}.yaml"
   echo "URI: ${CLIENT_DIR}/naive-${domain}.uri"
-  echo "服务: ${NAIVE_SERVICE_NAME}.service、${CADDY_SERVICE_NAME}.service"
+  echo "服务: ${CADDY_SERVICE_NAME}.service"
   echo "查看凭据: sudo ${CLI_NAME} nodes --show-secrets"
   echo "配置备份: ${BACKUP_DIR}"
   echo "===================================================="

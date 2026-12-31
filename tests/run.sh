@@ -2070,10 +2070,10 @@ test_naiveproxy_config_and_scope() {
     STATE_FILE="${state}"
     NEW_STATE_FILE="${new_state}"
     CLIENT_DIR="${clients}"
-    NAIVE_CONFIG_DIR="${base}/etc/naive"
-    NAIVE_CONFIG="${NAIVE_CONFIG_DIR}/server.json"
     CADDY_CONFIG_DIR="${base}/etc/caddy"
     CADDY_CONFIG="${CADDY_CONFIG_DIR}/Caddyfile"
+    CADDY_SERVICE_FILE="${base}/etc/systemd/caddy-naive.service"
+    CADDY_BIN="/usr/local/bin/caddy-naive"
     MODE="all"
     if install_uses_protocol naiveproxy; then fail "all must not include naiveproxy"; fi
     MODE="naiveproxy"
@@ -2083,15 +2083,20 @@ test_naiveproxy_config_and_scope() {
     assert_eq "alice" "${NAIVE_USERNAME}"
     prepare_naiveproxy_node
     jq -e '.naiveproxy.domain == "n.example.com" and .naiveproxy.username == "alice" and .naiveproxy.password == "0123456789abcdef"' "${new_state}" >/dev/null || fail "naive state missing"
-    mkdir -p "${NAIVE_CONFIG_DIR}" "${CADDY_CONFIG_DIR}" "${clients}"
-    render_naive_server_json >/dev/null
-    jq -e '.listen == "127.0.0.1:8449" and (.proxy | startswith("https://alice:0123456789abcdef@127.0.0.1:443"))' "${NAIVE_CONFIG}" >/dev/null || fail "naive server config invalid"
+    jq -e '.naiveproxy.port == null' "${new_state}" >/dev/null || fail "naive state must not contain a backend port"
+    mkdir -p "${CADDY_CONFIG_DIR}" "${clients}" "$(dirname "${CADDY_SERVICE_FILE}")"
     render_caddy_naivefile >/dev/null
     grep -Fq 'forward_proxy {' "${CADDY_CONFIG}" || fail "caddy forward_proxy missing"
-    grep -Fq 'upstream https://127.0.0.1:8449' "${CADDY_CONFIG}" || fail "caddy upstream missing"
+    grep -Fq 'basic_auth alice 0123456789abcdef' "${CADDY_CONFIG}" || fail "caddy basic_auth missing"
+    grep -Fq 'probe_resistance' "${CADDY_CONFIG}" || fail "caddy probe_resistance missing"
+    if grep -Fq 'upstream' "${CADDY_CONFIG}"; then fail "caddy config must not point at a local naive backend"; fi
     grep -Fq ":443, n.example.com {" "${CADDY_CONFIG}" || fail "caddy 443 site missing"
     write_naiveproxy_config
     grep -Fq 'type: naive' "${clients}/naive-n.example.com.yaml" || fail "naive client yaml missing"
+    grep -Fq 'naive://alice:' "${clients}/naive-n.example.com.uri" || fail "naive client uri missing"
+    write_caddy_service
+    grep -Fq "ExecStart=${CADDY_BIN} run --config ${CADDY_CONFIG} --adapter caddyfile" "${CADDY_SERVICE_FILE}" || fail "caddy service ExecStart invalid"
+    if grep -Fq 'naive-server' "${CADDY_SERVICE_FILE}"; then fail "caddy service must not reference naive-server"; fi
     cp "${new_state}" "${state}"
     STATE_FILE="${state}"
     NEW_STATE_FILE="${state}"
@@ -2115,6 +2120,18 @@ test_naiveproxy_requires_exclusive_host() {
     printf '%s\n' '{"xhttp":{"domain":"x.example.com"},"naiveproxy":null}' >"${STATE_FILE}"
     if (require_naiveproxy_exclusive_host) >/dev/null 2>&1; then
       fail "existing xhttp should block naiveproxy"
+    fi
+    local own_bin="${base}/own-bin"
+    mkdir -p "${own_bin}"
+    cat >"${own_bin}/systemctl" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == *"caddy-naive"* ]] && exit 0
+exit 1
+SH
+    chmod 0755 "${own_bin}/systemctl"
+    printf '%s\n' '{"naiveproxy":{"domain":"n.example.com"}}' >"${STATE_FILE}"
+    if ! (PATH="${own_bin}:${PATH}"; require_naiveproxy_exclusive_host) >/dev/null 2>&1; then
+      fail "active own caddy-naive should allow naiveproxy reinstall"
     fi
   )
 }
