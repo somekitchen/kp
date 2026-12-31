@@ -1544,8 +1544,9 @@ create_backup() {
 create_naiveproxy_backup() {
   local stamp backup_file
   stamp="$(date +%Y%m%d-%H%M%S)"
-  install -d -m 0700 "${BACKUP_ROOT}" "${BACKUP_ROOT}/naive"
+  install -d -m 0700 "${BACKUP_ROOT}"
   BACKUP_DIR="$(mktemp -d "${BACKUP_ROOT}/${stamp}.XXXXXX")"
+  install -d -m 0700 "${BACKUP_DIR}/naive"
   [[ -f "${STATE_FILE}" ]] && cp -a "${STATE_FILE}" "${BACKUP_DIR}/state.json"
   [[ -f "${CADDY_CONFIG}" ]] && cp -a "${CADDY_CONFIG}" "${BACKUP_DIR}/naive/Caddyfile"
   [[ -f "${CADDY_SERVICE_FILE}" ]] && cp -a "${CADDY_SERVICE_FILE}" "${BACKUP_DIR}/naive/caddy-naive.service"
