@@ -1260,6 +1260,7 @@ prompt_domain() {
     reality) label="REALITY 域名" ;;
     xhttp-reality) label="XHTTP + REALITY 域名" ;;
     anytls) label="AnyTLS 域名" ;;
+    naiveproxy) label="NaiveProxy 域名" ;;
     *) die "未知协议：${protocol}" ;;
   esac
 

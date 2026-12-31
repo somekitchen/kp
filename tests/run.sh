@@ -1657,8 +1657,8 @@ test_snell_config_and_export() {
     surge_line="$(render_snell_surge_line)"
     assert_eq "SNELL-203.0.113.10 = snell, 203.0.113.10, 6160, psk=0123456789abcdef, version=5" "${surge_line}"
     export_surge_content | grep -Fq 'version=5' || fail "surge export missing snell"
-    export_clash_content | grep -Fq 'type: snell' || fail "clash export missing snell"
-    export_clash_content | grep -Fq 'psk: "0123456789abcdef"' || fail "clash export missing snell psk"
+    export_clash_content | grep -F 'type: snell' >/dev/null || fail "clash export missing snell"
+    export_clash_content | grep -F 'psk: "0123456789abcdef"' >/dev/null || fail "clash export missing snell psk"
     export_list_content | grep -Fq 'SNELL-203.0.113.10 = snell, 203.0.113.10, 6160' \
       || fail "list export missing snell"
     export_json_content | jq -e '.snell.protocol == "snell" and .snell.port == 6160 and .snell.version == 5' >/dev/null \
@@ -2054,9 +2054,6 @@ run_test 'uninstall xhttp reality state' test_uninstall_xhttp_reality_state
 run_test 'uninstall backup restore' test_uninstall_backup_restore
 run_test 'uninstall failure triggers restore' test_uninstall_failure_triggers_restore
 
-printf '\n%d tests, %d failures\n' "${TESTS}" "${FAILURES}"
-((FAILURES == 0))
-
 test_naiveproxy_config_and_scope() {
   (
     local base="${TMP_ROOT}/naiveproxy"
@@ -2098,7 +2095,7 @@ test_naiveproxy_config_and_scope() {
     cp "${new_state}" "${state}"
     STATE_FILE="${state}"
     NEW_STATE_FILE="${state}"
-    export_clash_content | grep -Fq 'type: naive' || fail "clash export missing naive"
+    export_clash_content | grep -F 'type: naive' >/dev/null || fail "clash export missing naive"
     export_uri_content | grep -Fq 'naive://alice:' || fail "uri export missing naive"
     export_json_content | jq -e '.naiveproxy.protocol == "naive"' >/dev/null || fail "json export missing naive"
   )
@@ -2122,5 +2119,51 @@ test_naiveproxy_requires_exclusive_host() {
   )
 }
 
+test_naiveproxy_domain_prompt() {
+  python3 - "${ROOT_DIR}" <<'PY'
+import os
+import pty
+import select
+import subprocess
+import sys
+import time
+
+script = os.path.join(sys.argv[1], "scripts/deploy-nginx-proxy-stack.sh")
+master, slave = pty.openpty()
+process = subprocess.Popen(
+    ["bash", "-c", f'source "{script}"; stty -echo; prompt_domain naiveproxy ""'],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+)
+os.close(slave)
+time.sleep(0.2)
+os.write(master, b"n.example.com\n")
+output = b""
+deadline = time.time() + 5
+while time.time() < deadline:
+    ready, _, _ = select.select([master], [], [], 0.1)
+    if ready:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        output += chunk
+    if process.poll() is not None:
+        break
+returncode = process.wait(timeout=5)
+os.close(master)
+assert returncode == 0, output.decode("utf-8", "replace")
+assert output.endswith(b"n.example.com"), output.decode("utf-8", "replace")
+PY
+}
+
 run_test 'naiveproxy config and scope' test_naiveproxy_config_and_scope
 run_test 'naiveproxy requires exclusive host' test_naiveproxy_requires_exclusive_host
+run_test 'naiveproxy domain prompt' test_naiveproxy_domain_prompt
+
+printf '\n%d tests, %d failures\n' "${TESTS}" "${FAILURES}"
+((FAILURES == 0))
