@@ -1737,6 +1737,11 @@ test_naiveproxy_uninstall_state() {
     [[ "${MODE}" == "all" ]] || fail "uninstall menu option 7 must select all"
     update_state_after_removal
     jq -e '.naiveproxy == null' "${STATE_FILE}" >/dev/null || fail "naive state not cleared"
+    STATE_FILE="${dir}/missing-state.json"
+    require_root() { :; }
+    require_tools() { :; }
+    acquire_kp_lock() { :; }
+    main --mode naiveproxy --yes >/dev/null 2>&1 || fail "uninstalling naiveproxy without state must be a no-op"
   )
 }
 

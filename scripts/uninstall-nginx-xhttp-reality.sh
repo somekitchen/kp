@@ -760,7 +760,8 @@ main() {
     if [[ "${MODE}" == "all" ]]; then
       warn "未找到状态文件，将按全部卸载流程清理残留配置。"
     else
-      die "未找到状态文件 ${STATE_FILE}。"
+      info "未找到状态文件，${MODE} 未安装，无需卸载。"
+      return 0
     fi
   fi
 
