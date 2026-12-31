@@ -685,6 +685,9 @@ full_uninstall() {
   if command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
     systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl disable --now "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl disable --now "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl disable --now nginx >/dev/null 2>&1 || true
   fi
   rm -f "${XRAY_SERVICE_FILE}" "${XRAY_CONFIG}"
   rm -f "${SING_BOX_SERVICE_FILE}" "${SING_BOX_CONFIG}"
