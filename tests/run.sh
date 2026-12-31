@@ -1730,6 +1730,11 @@ test_naiveproxy_uninstall_state() {
     printf '%s\n' '{"xhttp":null,"reality":null,"xhttp_reality":null,"anytls":null,"snell":null,"naiveproxy":{"domain":"n.example.com","port":8449}}' >"${STATE_FILE}"
     state_has naiveproxy || fail "naiveproxy state missing"
     MODE=naiveproxy
+    validate_mode || fail "naiveproxy mode must be valid"
+    choose_mode <<<"6"
+    [[ "${MODE}" == "naiveproxy" ]] || fail "uninstall menu option 6 must select naiveproxy"
+    choose_mode <<<"7"
+    [[ "${MODE}" == "all" ]] || fail "uninstall menu option 7 must select all"
     update_state_after_removal
     jq -e '.naiveproxy == null' "${STATE_FILE}" >/dev/null || fail "naive state not cleared"
   )

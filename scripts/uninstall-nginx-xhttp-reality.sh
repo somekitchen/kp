@@ -244,22 +244,23 @@ choose_mode() {
   7. 全部卸载
   8. 退出
 MENU
-  read -r -p "请输入选项 [1-7]: " choice
+  read -r -p "请输入选项 [1-8]: " choice
   case "${choice}" in
     1) MODE="xhttp" ;;
     2) MODE="reality" ;;
     3) MODE="anytls" ;;
     4) MODE="xhttp-reality" ;;
     5) MODE="snell" ;;
-    6) MODE="all" ;;
-    7) exit 0 ;;
+    6) MODE="naiveproxy" ;;
+    7) MODE="all" ;;
+    8) exit 0 ;;
     *) die "无效选项：${choice}" ;;
   esac
 }
 
 validate_mode() {
   case "${MODE}" in
-    xhttp|reality|xhttp-reality|anytls|snell|all) ;;
+    xhttp|reality|xhttp-reality|anytls|snell|naiveproxy|all) ;;
     *) die "--mode 只能是 xhttp、reality、xhttp-reality、anytls、snell、naiveproxy 或 all。" ;;
   esac
 }
