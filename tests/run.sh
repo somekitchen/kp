@@ -1745,6 +1745,47 @@ test_naiveproxy_uninstall_state() {
   )
 }
 
+test_naiveproxy_uninstall_stops_caddy() {
+  (
+    local base="${TMP_ROOT}/naive-stop"
+    local fake_bin="${base}/bin"
+    local log="${base}/systemctl.log"
+    mkdir -p "${base}" "${fake_bin}"
+    cat >"${fake_bin}/systemctl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FAKE_SYSTEMCTL_LOG}"
+exit 0
+SH
+    chmod 0755 "${fake_bin}/systemctl"
+    export PATH="${fake_bin}:${PATH}"
+    export FAKE_SYSTEMCTL_LOG="${log}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/uninstall-nginx-xhttp-reality.sh"
+    CADDY_CONFIG_DIR="${base}/caddy"
+    CADDY_CONFIG="${CADDY_CONFIG_DIR}/Caddyfile"
+    CADDY_SERVICE_FILE="${base}/caddy-naive.service"
+    NAIVE_CONFIG_DIR="${base}/naive"
+    NAIVE_CONFIG="${NAIVE_CONFIG_DIR}/server.json"
+    NAIVE_SERVICE_FILE="${base}/naiveproxy.service"
+    SING_BOX_SERVICE_FILE="${base}/sing-box.service"
+    SING_BOX_CONFIG="${base}/sing-box.json"
+    SING_BOX_SERVICE_DROPIN_DIR="${base}/sing-box.service.d"
+    SING_BOX_CERT_DIR="${base}/certs"
+    SING_BOX_CONFIG_DIR="${base}"
+    mkdir -p "${CADDY_CONFIG_DIR}" "${NAIVE_CONFIG_DIR}"
+    : >"${CADDY_CONFIG}"
+    : >"${CADDY_SERVICE_FILE}"
+    : >"${NAIVE_CONFIG}"
+    : >"${NAIVE_SERVICE_FILE}"
+    remove_anytls_runtime
+    [[ -f "${CADDY_CONFIG}" && -f "${CADDY_SERVICE_FILE}" ]] || fail "anytls removal deleted caddy files"
+    remove_naive_runtime
+    grep -Fxq 'stop caddy-naive.service' "${log}" || fail "caddy-naive stop missing"
+    grep -Fxq 'disable caddy-naive.service' "${log}" || fail "caddy-naive disable missing"
+    [[ ! -e "${CADDY_CONFIG}" && ! -e "${CADDY_SERVICE_FILE}" ]] || fail "caddy files not removed"
+  )
+}
+
 test_snell_uninstall_state() {
   (
     local dir="${TMP_ROOT}/snell-uninstall"
@@ -2051,6 +2092,7 @@ run_test 'snell config and export' test_snell_config_and_export
 run_test 'snell auto host detection' test_snell_auto_host
 run_test 'snell uninstall state' test_snell_uninstall_state
 run_test 'naiveproxy uninstall state' test_naiveproxy_uninstall_state
+run_test 'naiveproxy uninstall stops caddy' test_naiveproxy_uninstall_stops_caddy
 run_test 'snell install flow' test_snell_install_flow
 run_test 'uninstall preserves snell' test_uninstall_preserves_snell
 run_test 'xhttp reality client' test_xhttp_reality_client

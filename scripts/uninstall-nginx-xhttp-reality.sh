@@ -412,6 +412,13 @@ restore_file_from_backup() {
   fi
 }
 
+stop_unit() {
+  local unit="$1"
+  command -v systemctl >/dev/null 2>&1 || return 0
+  systemctl stop "${unit}" >/dev/null 2>&1 || true
+  systemctl disable "${unit}" >/dev/null 2>&1 || true
+}
+
 restore_uninstall_backup() {
   local file site domain stream_backup xray_config_backup xray_service_backup
   local sing_box_config_backup sing_box_service_backup dropin_backup
@@ -424,10 +431,10 @@ restore_uninstall_backup() {
 
   warn "卸载失败，正在从 ${BACKUP_DIR} 恢复卸载前配置。"
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl disable --now "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl disable --now "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    stop_unit "${XRAY_SERVICE_NAME}.service"
+    stop_unit "${SING_BOX_SERVICE_NAME}.service"
+    stop_unit "${CADDY_SERVICE_NAME}.service"
+    stop_unit "${NAIVE_SERVICE_NAME}.service"
   fi
 
   restore_file_from_backup "${BACKUP_DIR}/nginx/nginx.conf" "${NGINX_CONF}"
@@ -622,10 +629,9 @@ invoke_remaining_deployment() {
 
 remove_anytls_runtime() {
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    stop_unit "${SING_BOX_SERVICE_NAME}.service"
   fi
   rm -f "${SING_BOX_SERVICE_FILE}" "${SING_BOX_CONFIG}"
-  rm -f "${CADDY_SERVICE_FILE}" "${CADDY_CONFIG}" "${NAIVE_SERVICE_FILE}" "${NAIVE_CONFIG}"
   rm -rf -- "${SING_BOX_SERVICE_DROPIN_DIR}" "${SING_BOX_CERT_DIR}"
   rmdir "${SING_BOX_CONFIG_DIR}" 2>/dev/null || true
   if command -v systemctl >/dev/null 2>&1; then
@@ -637,7 +643,7 @@ remove_anytls_runtime() {
 
 remove_snell_runtime() {
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    stop_unit "${SNELL_SERVICE_NAME}.service"
   fi
   rm -f "${SNELL_SERVICE_FILE}" "${SNELL_CONFIG}"
   rmdir "${SNELL_CONFIG_DIR}" 2>/dev/null || true
@@ -649,8 +655,8 @@ remove_snell_runtime() {
 
 remove_naive_runtime() {
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl disable --now "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    stop_unit "${CADDY_SERVICE_NAME}.service"
+    stop_unit "${NAIVE_SERVICE_NAME}.service"
   fi
   rm -f "${CADDY_SERVICE_FILE}" "${CADDY_CONFIG}" "${NAIVE_SERVICE_FILE}" "${NAIVE_CONFIG}"
   rmdir "${CADDY_CONFIG_DIR}" "${NAIVE_CONFIG_DIR}" 2>/dev/null || true
@@ -684,11 +690,11 @@ full_uninstall() {
   local keep_snell="${1:-0}"
   info "停止并移除 Xray、sing-box 和 NaiveProxy 服务"
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl disable --now "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl disable --now "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
-    systemctl disable --now nginx >/dev/null 2>&1 || true
+    stop_unit "${XRAY_SERVICE_NAME}.service"
+    stop_unit "${SING_BOX_SERVICE_NAME}.service"
+    stop_unit "${CADDY_SERVICE_NAME}.service"
+    stop_unit "${NAIVE_SERVICE_NAME}.service"
+    stop_unit nginx
   fi
   rm -f "${XRAY_SERVICE_FILE}" "${XRAY_CONFIG}"
   rm -f "${SING_BOX_SERVICE_FILE}" "${SING_BOX_CONFIG}"
