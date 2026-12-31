@@ -5635,7 +5635,7 @@ main() {
   fi
 
   case "${MODE}" in
-    all|xhttp|reality|xhttp-reality|anytls|snell)
+    all|xhttp|reality|xhttp-reality|anytls|snell|naiveproxy)
       ;;
     *)
       die "--mode 只能是 all、xhttp、reality、xhttp-reality、anytls、snell 或 naiveproxy。"
