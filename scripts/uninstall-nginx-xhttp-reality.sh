@@ -48,6 +48,16 @@ SNELL_CONFIG_DIR="${SNELL_CONFIG_DIR:-/etc/snell}"
 SNELL_CONFIG="${SNELL_CONFIG:-${SNELL_CONFIG_DIR}/snell-server.conf}"
 SNELL_SERVICE_NAME="${SNELL_SERVICE_NAME:-snell-server}"
 SNELL_SERVICE_FILE="${SNELL_SERVICE_FILE:-/etc/systemd/system/${SNELL_SERVICE_NAME}.service}"
+NAIVE_BIN="${NAIVE_BIN:-/usr/local/bin/naive-server}"
+NAIVE_CONFIG_DIR="${NAIVE_CONFIG_DIR:-/etc/naiveproxy}"
+NAIVE_CONFIG="${NAIVE_CONFIG:-${NAIVE_CONFIG_DIR}/server.json}"
+NAIVE_SERVICE_NAME="naiveproxy"
+NAIVE_SERVICE_FILE="/etc/systemd/system/${NAIVE_SERVICE_NAME}.service"
+CADDY_BIN="${CADDY_BIN:-/usr/local/bin/caddy-naive}"
+CADDY_CONFIG_DIR="${CADDY_CONFIG_DIR:-/etc/caddy-naive}"
+CADDY_CONFIG="${CADDY_CONFIG:-${CADDY_CONFIG_DIR}/Caddyfile}"
+CADDY_SERVICE_NAME="caddy-naive"
+CADDY_SERVICE_FILE="/etc/systemd/system/${CADDY_SERVICE_NAME}.service"
 CERT_HOOK="${CERT_HOOK:-/etc/letsencrypt/renewal-hooks/deploy/10-proxy-stack-reload-nginx.sh}"
 DEPLOY_SCRIPT="${DEPLOY_SCRIPT:-${SCRIPT_DIR}/deploy-nginx-proxy-stack.sh}"
 VERSION_FILE="${KP_VERSION_FILE:-}"
@@ -61,6 +71,7 @@ PURGE_SITE="${PURGE_SITE:-0}"
 PURGE_XRAY="${PURGE_XRAY:-0}"
 PURGE_SING_BOX="${PURGE_SING_BOX:-0}"
 PURGE_SNELL="${PURGE_SNELL:-0}"
+PURGE_NAIVE="${PURGE_NAIVE:-0}"
 BACKUP_KEEP="${BACKUP_KEEP:-10}"
 BACKUP_DIR=""
 UNINSTALL_TX_ACTIVE=0
@@ -71,6 +82,7 @@ XHTTP_REALITY_DOMAIN=""
 ANYTLS_DOMAIN=""
 SNELL_HOST=""
 SNELL_PORT=""
+NAIVE_DOMAIN=""
 
 info() { printf '==> %s\n' "$*"; }
 warn() { printf '警告：%s\n' "$*" >&2; }
@@ -84,7 +96,7 @@ fi
 
 usage() {
   cat <<'USAGE'
-卸载 XHTTP / REALITY / XHTTP + REALITY / AnyTLS / Snell 混合部署节点。
+卸载 XHTTP / REALITY / XHTTP + REALITY / AnyTLS / Snell / NaiveProxy 节点。
 
 交互模式：
   sudo bash uninstall-nginx-xhttp-reality.sh
@@ -95,16 +107,18 @@ usage() {
   sudo bash uninstall-nginx-xhttp-reality.sh --mode xhttp-reality --yes
   sudo bash uninstall-nginx-xhttp-reality.sh --mode anytls --yes
   sudo bash uninstall-nginx-xhttp-reality.sh --mode snell --yes
+  sudo bash uninstall-nginx-xhttp-reality.sh --mode naiveproxy --yes
   sudo bash uninstall-nginx-xhttp-reality.sh --mode all --yes
 
 参数：
-  --mode xhttp|reality|xhttp-reality|anytls|snell|all
+  --mode xhttp|reality|xhttp-reality|anytls|snell|naiveproxy|all
   -y, --yes
   --purge-cert
   --purge-site
   --purge-xray
   --purge-sing-box
   --purge-snell
+  --purge-naive
   --version
   -h, --help
 
@@ -182,7 +196,7 @@ require_tools() {
 
 preflight_uninstall() {
   local needs_rebuild=0 candidate
-  if [[ "${MODE}" != "all" && "${MODE}" != "snell" ]]; then
+  if [[ "${MODE}" != "all" && "${MODE}" != "snell" && "${MODE}" != "naiveproxy" ]]; then
     for candidate in xhttp reality xhttp-reality anytls; do
       [[ "${candidate}" == "${MODE}" ]] && continue
       if state_has "${candidate}"; then
@@ -226,8 +240,9 @@ choose_mode() {
   3. 卸载 AnyTLS
   4. 卸载 XHTTP + REALITY
   5. 卸载 Snell
-  6. 全部卸载
-  7. 退出
+  6. 卸载 NaiveProxy
+  7. 全部卸载
+  8. 退出
 MENU
   read -r -p "请输入选项 [1-7]: " choice
   case "${choice}" in
@@ -245,7 +260,7 @@ MENU
 validate_mode() {
   case "${MODE}" in
     xhttp|reality|xhttp-reality|anytls|snell|all) ;;
-    *) die "--mode 只能是 xhttp、reality、xhttp-reality、anytls、snell 或 all。" ;;
+    *) die "--mode 只能是 xhttp、reality、xhttp-reality、anytls、snell、naiveproxy 或 all。" ;;
   esac
 }
 
@@ -291,6 +306,9 @@ resolve_targets() {
     SNELL_HOST="$(jq -r '.snell.host // empty' "${STATE_FILE}")"
     SNELL_PORT="$(jq -r '.snell.port // empty' "${STATE_FILE}")"
   fi
+  if [[ "${MODE}" == "all" || "${MODE}" == "naiveproxy" ]] && state_has naiveproxy; then
+    NAIVE_DOMAIN="$(jq -r '.naiveproxy.domain // empty' "${STATE_FILE}")"
+      fi
 
   if [[ -n "${XHTTP_DOMAIN}" ]]; then
     validate_domain "${XHTTP_DOMAIN}" || die "状态文件中的 XHTTP 域名不合法。"
@@ -303,6 +321,9 @@ resolve_targets() {
   fi
   if [[ -n "${ANYTLS_DOMAIN}" ]]; then
     validate_domain "${ANYTLS_DOMAIN}" || die "状态文件中的 AnyTLS 域名不合法。"
+  fi
+  if [[ -n "${NAIVE_DOMAIN}" ]]; then
+    validate_domain "${NAIVE_DOMAIN}" || die "状态文件中的 NaiveProxy 域名不合法。"
   fi
 }
 
@@ -333,6 +354,7 @@ create_backup() {
     "${BACKUP_DIR}/nginx/sites-enabled" \
     "${BACKUP_DIR}/xray" \
     "${BACKUP_DIR}/snell" \
+    "${BACKUP_DIR}/naive" \
     "${BACKUP_DIR}/clients" \
     "${BACKUP_DIR}/static-sites"
 
@@ -345,6 +367,10 @@ create_backup() {
   [[ -f "${SING_BOX_SERVICE_FILE}" ]] && cp -a "${SING_BOX_SERVICE_FILE}" "${BACKUP_DIR}/xray/"
   [[ -f "${SNELL_CONFIG}" ]] && cp -a "${SNELL_CONFIG}" "${BACKUP_DIR}/snell/server.conf"
   [[ -f "${SNELL_SERVICE_FILE}" ]] && cp -a "${SNELL_SERVICE_FILE}" "${BACKUP_DIR}/snell/snell-server.service"
+  [[ -f "${NAIVE_CONFIG}" ]] && cp -a "${NAIVE_CONFIG}" "${BACKUP_DIR}/naive/server.json"
+  [[ -f "${NAIVE_SERVICE_FILE}" ]] && cp -a "${NAIVE_SERVICE_FILE}" "${BACKUP_DIR}/naive/naiveproxy.service"
+  [[ -f "${CADDY_CONFIG}" ]] && cp -a "${CADDY_CONFIG}" "${BACKUP_DIR}/naive/Caddyfile"
+  [[ -f "${CADDY_SERVICE_FILE}" ]] && cp -a "${CADDY_SERVICE_FILE}" "${BACKUP_DIR}/naive/caddy-naive.service"
   [[ -d "${SING_BOX_SERVICE_DROPIN_DIR}" ]] && cp -a "${SING_BOX_SERVICE_DROPIN_DIR}" "${BACKUP_DIR}/xray/"
   [[ -d "${SING_BOX_CERT_DIR}" ]] && cp -a "${SING_BOX_CERT_DIR}" "${BACKUP_DIR}/xray/sing-box-certs"
   [[ -f "${CERT_HOOK}" ]] && cp -a "${CERT_HOOK}" "${BACKUP_DIR}/cert-hook.sh"
@@ -362,7 +388,7 @@ create_backup() {
   shopt -u nullglob
 
   if [[ "${PURGE_SITE}" == "1" ]]; then
-    for domain in "${XHTTP_DOMAIN}" "${REALITY_DOMAIN}" "${XHTTP_REALITY_DOMAIN}" "${ANYTLS_DOMAIN}"; do
+    for domain in "${XHTTP_DOMAIN}" "${REALITY_DOMAIN}" "${XHTTP_REALITY_DOMAIN}" "${ANYTLS_DOMAIN}" "${NAIVE_DOMAIN}"; do
       [[ -n "${domain}" ]] || continue
       site_root="${WEB_ROOT}/${domain}"
       [[ -d "${site_root}" ]] || continue
@@ -399,6 +425,8 @@ restore_uninstall_backup() {
   if command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
     systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl disable --now "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl disable --now "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
   fi
 
   restore_file_from_backup "${BACKUP_DIR}/nginx/nginx.conf" "${NGINX_CONF}"
@@ -451,6 +479,10 @@ restore_uninstall_backup() {
   restore_file_from_backup "${BACKUP_DIR}/state.json" "${STATE_FILE}"
   restore_file_from_backup "${BACKUP_DIR}/snell/server.conf" "${SNELL_CONFIG}"
   restore_file_from_backup "${BACKUP_DIR}/snell/snell-server.service" "${SNELL_SERVICE_FILE}"
+  restore_file_from_backup "${BACKUP_DIR}/naive/server.json" "${NAIVE_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/naive/naiveproxy.service" "${NAIVE_SERVICE_FILE}"
+  restore_file_from_backup "${BACKUP_DIR}/naive/Caddyfile" "${CADDY_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/naive/caddy-naive.service" "${CADDY_SERVICE_FILE}"
 
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
@@ -534,12 +566,13 @@ update_state_after_removal() {
   tmp="$(mktemp "${STATE_DIR}/.state.remove.XXXXXX")"
   jq \
     --arg mode "${MODE}" \
-    'if $mode == "all" then .xhttp = null | .reality = null | .xhttp_reality = null | .anytls = null | .snell = null
+    'if $mode == "all" then .xhttp = null | .reality = null | .xhttp_reality = null | .anytls = null | .snell = null | .naiveproxy = null
      elif $mode == "xhttp" then .xhttp = null
      elif $mode == "reality" then .reality = null
      elif $mode == "xhttp-reality" then .xhttp_reality = null
      elif $mode == "anytls" then .anytls = null
      elif $mode == "snell" then .snell = null
+     elif $mode == "naiveproxy" then .naiveproxy = null
      else . end' \
     "${STATE_FILE}" >"${tmp}"
   chmod 0600 "${tmp}"
@@ -547,11 +580,12 @@ update_state_after_removal() {
 }
 
 remaining_mode() {
-  local has_x=0 has_r=0 has_xr=0 has_a=0
+  local has_x=0 has_r=0 has_xr=0 has_a=0 has_n=0
   state_has xhttp && has_x=1
   state_has reality && has_r=1
   state_has xhttp-reality && has_xr=1
   state_has anytls && has_a=1
+  state_has naiveproxy && has_n=1
   if ((has_x == 1)); then
     printf 'xhttp'
   elif ((has_r == 1)); then
@@ -560,6 +594,8 @@ remaining_mode() {
     printf 'xhttp-reality'
   elif ((has_a == 1)); then
     printf 'anytls'
+  elif ((has_n == 1)); then
+    printf 'naiveproxy'
   fi
 }
 
@@ -588,11 +624,13 @@ remove_anytls_runtime() {
     systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
   fi
   rm -f "${SING_BOX_SERVICE_FILE}" "${SING_BOX_CONFIG}"
+  rm -f "${CADDY_SERVICE_FILE}" "${CADDY_CONFIG}" "${NAIVE_SERVICE_FILE}" "${NAIVE_CONFIG}"
   rm -rf -- "${SING_BOX_SERVICE_DROPIN_DIR}" "${SING_BOX_CERT_DIR}"
   rmdir "${SING_BOX_CONFIG_DIR}" 2>/dev/null || true
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
     systemctl reset-failed "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl reset-failed "${NAIVE_SERVICE_NAME}.service" "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
   fi
 }
 
@@ -605,6 +643,19 @@ remove_snell_runtime() {
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
     systemctl reset-failed "${SNELL_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  fi
+}
+
+remove_naive_runtime() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl disable --now "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  fi
+  rm -f "${CADDY_SERVICE_FILE}" "${CADDY_CONFIG}" "${NAIVE_SERVICE_FILE}" "${NAIVE_CONFIG}"
+  rmdir "${CADDY_CONFIG_DIR}" "${NAIVE_CONFIG_DIR}" 2>/dev/null || true
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload
+    systemctl reset-failed "${CADDY_SERVICE_NAME}.service" "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
   fi
 }
 
@@ -630,7 +681,7 @@ PY
 
 full_uninstall() {
   local keep_snell="${1:-0}"
-  info "停止并移除 Xray 和 sing-box 服务"
+  info "停止并移除 Xray、sing-box 和 NaiveProxy 服务"
   if command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now "${XRAY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
     systemctl disable --now "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
@@ -642,6 +693,7 @@ full_uninstall() {
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
     systemctl reset-failed "${SING_BOX_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl reset-failed "${NAIVE_SERVICE_NAME}.service" "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
   fi
   if ((keep_snell == 0)); then
     remove_snell_runtime
@@ -679,7 +731,7 @@ full_uninstall() {
     rm -f "${STATE_FILE}"
   fi
 
-  if command -v nginx >/dev/null 2>&1; then
+  if command -v nginx >/dev/null 2>&1 && [[ -f "${NGINX_CONF}" ]]; then
     nginx -t
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx; then
       systemctl reload nginx
@@ -722,6 +774,8 @@ main() {
     needed=1
   elif [[ "${MODE}" == "snell" ]] && state_has snell; then
     needed=1
+  elif [[ "${MODE}" == "naiveproxy" ]] && state_has naiveproxy; then
+    needed=1
   fi
 
   if ((needed == 0)); then
@@ -755,6 +809,10 @@ main() {
     remove_clients snell "${SNELL_HOST}"
     remove_snell_runtime
   fi
+  if [[ "${MODE}" == "naiveproxy" || "${MODE}" == "all" ]]; then
+    rm -f "${CLIENT_DIR}/naive-${NAIVE_DOMAIN}.yaml" "${CLIENT_DIR}/naive-${NAIVE_DOMAIN}.uri"
+    remove_naive_runtime
+  fi
 
   if [[ "${MODE}" == "all" ]]; then
     full_uninstall
@@ -764,7 +822,15 @@ main() {
     update_state_after_removal
     remaining="$(remaining_mode)"
 
-    if [[ "${MODE}" == "snell" ]]; then
+    if [[ "${MODE}" == "naiveproxy" ]]; then
+      if [[ -z "${remaining}" ]]; then
+        info "已无剩余节点，移除 NaiveProxy。"
+        full_uninstall
+        full_teardown=1
+      else
+        info "NaiveProxy 已卸载，其它节点保持不变。"
+      fi
+    elif [[ "${MODE}" == "snell" ]]; then
       if [[ -z "${remaining}" ]]; then
         info "已无剩余节点，移除共享代理栈。"
         full_uninstall
@@ -774,6 +840,9 @@ main() {
       fi
     elif [[ -z "${remaining}" ]] && state_has snell; then
       info "已无 Nginx 协议节点，移除 Nginx/Xray/sing-box，保留 Snell。"
+      full_uninstall 1
+    elif [[ "${remaining}" == "naiveproxy" ]]; then
+      info "Nginx 协议已卸载，保留独立 Caddy NaiveProxy。"
       full_uninstall 1
     elif [[ -z "${remaining}" ]]; then
       info "已无剩余节点，移除共享代理栈。"
@@ -801,6 +870,10 @@ main() {
     purge_certificate "${ANYTLS_DOMAIN}"
     purge_static_site "${ANYTLS_DOMAIN}" || warn "AnyTLS 静态站清理失败：${ANYTLS_DOMAIN}"
   fi
+  if [[ "${MODE}" == "naiveproxy" || "${MODE}" == "all" ]]; then
+    purge_certificate "${NAIVE_DOMAIN}"
+    purge_static_site "${NAIVE_DOMAIN}" || warn "NaiveProxy 静态站清理失败：${NAIVE_DOMAIN}"
+  fi
   if ((full_teardown == 1)) && [[ "${PURGE_XRAY}" == "1" ]]; then
     info "删除 Xray 二进制"
     rm -f "${XRAY_BIN}" || warn "Xray 二进制删除失败：${XRAY_BIN}"
@@ -812,6 +885,10 @@ main() {
   if [[ "${MODE}" == "snell" || "${MODE}" == "all" ]] && [[ "${PURGE_SNELL}" == "1" ]]; then
     info "删除 Snell 二进制"
     rm -f "${SNELL_BIN}" || warn "Snell 二进制删除失败：${SNELL_BIN}"
+  fi
+  if [[ "${MODE}" == "naiveproxy" || "${MODE}" == "all" ]] && [[ "${PURGE_NAIVE}" == "1" ]]; then
+    info "删除 NaiveProxy 二进制"
+    rm -f "${NAIVE_BIN}" "${CADDY_BIN}" || warn "NaiveProxy 二进制删除失败"
   fi
 
   info "节点卸载完成。配置备份：${BACKUP_DIR}"

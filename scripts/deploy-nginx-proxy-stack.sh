@@ -67,6 +67,29 @@ SNELL_SERVICE_NAME="${SNELL_SERVICE_NAME:-snell-server}"
 SNELL_SERVICE_FILE="${SNELL_SERVICE_FILE:-/etc/systemd/system/${SNELL_SERVICE_NAME}.service}"
 SNELL_USER="${SNELL_USER:-snell}"
 SNELL_VERSION="v5.0.1"
+NAIVE_BIN="${NAIVE_BIN:-/usr/local/bin/naive-server}"
+NAIVE_CONFIG_DIR="${NAIVE_CONFIG_DIR:-/etc/naiveproxy}"
+NAIVE_CONFIG="${NAIVE_CONFIG:-${NAIVE_CONFIG_DIR}/server.json}"
+NAIVE_SERVICE_NAME="naiveproxy"
+NAIVE_SERVICE_FILE="/etc/systemd/system/${NAIVE_SERVICE_NAME}.service"
+NAIVE_USER="naiveproxy"
+NAIVE_VERSION="${NAIVE_VERSION:-v154.0.8037.49-5}"
+CADDY_NAIVE_VERSION="${CADDY_NAIVE_VERSION:-v2.11.7-naive2}"
+CADDY_BIN="${CADDY_BIN:-/usr/local/bin/caddy-naive}"
+CADDY_CONFIG_DIR="${CADDY_CONFIG_DIR:-/etc/caddy-naive}"
+CADDY_CONFIG="${CADDY_CONFIG:-${CADDY_CONFIG_DIR}/Caddyfile}"
+CADDY_SERVICE_NAME="caddy-naive"
+CADDY_SERVICE_FILE="/etc/systemd/system/${CADDY_SERVICE_NAME}.service"
+CADDY_USER="caddy-naive"
+NAIVE_PORT_EXPLICIT=0
+[[ -n "${NAIVE_PORT:-}" ]] && NAIVE_PORT_EXPLICIT=1
+NAIVE_PORT="${NAIVE_PORT:-8449}"
+NAIVE_DOMAIN="${NAIVE_DOMAIN:-}"
+NAIVE_USERNAME="${NAIVE_USERNAME:-}"
+NAIVE_PASSWORD="${NAIVE_PASSWORD:-}"
+ROTATE_NAIVE_PASSWORD="${ROTATE_NAIVE_PASSWORD:-0}"
+FORCE_NAIVE_INSTALL="${FORCE_NAIVE_INSTALL:-0}"
+FORCE_CADDY_INSTALL="${FORCE_CADDY_INSTALL:-0}"
 CLIENT_DIR="/root/proxy-stack-clients"
 WEB_ROOT="${WEB_ROOT:-/var/www}"
 ACME_ROOT="${ACME_ROOT:-${WEB_ROOT}/certbot}"
@@ -122,6 +145,7 @@ FORCE_SITE_REWRITE="${FORCE_SITE_REWRITE:-0}"
 FORCE_XRAY_INSTALL="${FORCE_XRAY_INSTALL:-0}"
 SKIP_CERT_DRY_RUN="${SKIP_CERT_DRY_RUN:-0}"
 XHTTP_DOMAIN="${XHTTP_DOMAIN:-}"
+NAIVE_DOMAIN="${NAIVE_DOMAIN:-}"
 REALITY_DOMAIN="${REALITY_DOMAIN:-}"
 XHTTP_REALITY_DOMAIN="${XHTTP_REALITY_DOMAIN:-}"
 ANYTLS_DOMAIN="${ANYTLS_DOMAIN:-}"
@@ -203,8 +227,10 @@ fi
 
 usage() {
   cat <<'USAGE'
-在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY、XHTTP + REALITY、AnyTLS 和 Snell。
-各节点使用不同域名和独立证书，并通过 Nginx stream 按 SNI 共用公网 443。
+在单台 Debian/Ubuntu 服务器上部署 XHTTP、REALITY、XHTTP + REALITY、AnyTLS、Snell 和 NaiveProxy。
+NaiveProxy 使用 Caddy forwardproxy 直接监听公网 443，不复用 Nginx stream；
+首次安装 NaiveProxy 时，服务器上不能已有本脚本或其它服务占用 443。
+其余各节点使用不同域名和独立证书，并通过 Nginx stream 按 SNI 共用公网 443。
 AnyTLS 使用本机 sing-box 终止 TLS，当前不支持 HTTPS 静态站回落。
 Snell 使用官方 v5.0.1 服务端，监听独立端口，不走 Nginx 443 SNI 分流。
 
@@ -228,6 +254,10 @@ Snell 使用官方 v5.0.1 服务端，监听独立端口，不走 Nginx 443 SNI 
 
   sudo bash deploy-nginx-proxy-stack.sh install --mode reality \
     --reality-domain r.example.com
+
+  sudo bash deploy-nginx-proxy-stack.sh install --mode naiveproxy \
+    --naive-domain n.example.com \
+    --email you@example.com
 
   sudo bash deploy-nginx-proxy-stack.sh install --mode xhttp-reality \
     --xhttp-reality-domain xr.example.com
@@ -263,12 +293,17 @@ Snell 使用官方 v5.0.1 服务端，监听独立端口，不走 Nginx 443 SNI 
 
 参数：
   --format clash|surge|uri|json|list
-  --mode all|xhttp|reality|xhttp-reality|anytls|snell
+  --mode all|xhttp|reality|xhttp-reality|anytls|snell|naiveproxy
   all 不包含 Snell，Snell 需要显式指定 --mode snell
+  naiveproxy 使用独立 Caddy :443，不能与现有 Nginx 协议并存
   --xhttp-domain DOMAIN
   --reality-domain DOMAIN
   --xhttp-reality-domain DOMAIN
   --anytls-domain DOMAIN
+  --naive-domain DOMAIN
+  --naive-username USER
+  --naive-password PASSWORD
+  --rotate-naive-password
   --email EMAIL
   --xhttp-uuid UUID
   --xhttp-path PATH
@@ -328,6 +363,14 @@ Snell 使用官方 v5.0.1 服务端，监听独立端口，不走 Nginx 443 SNI 
   FORCE_XRAY_INSTALL=0|1
   FORCE_SING_BOX_INSTALL=0|1
   FORCE_SNELL_INSTALL=0|1
+  FORCE_NAIVE_INSTALL=0|1
+  FORCE_CADDY_INSTALL=0|1
+  NAIVE_DOMAIN
+  NAIVE_USERNAME
+  NAIVE_PASSWORD
+  ROTATE_NAIVE_PASSWORD=0|1
+  NAIVE_VERSION=v154.0.8037.49-5
+  CADDY_NAIVE_VERSION=v2.11.7-naive2
   REPAIR_EXISTING=0|1
   INSTALL_CLI=0|1
   FORCE_XHTTP_KEY_ROTATION=0|1
@@ -400,7 +443,7 @@ require_debian_like() {
     *) die "当前系统不是受支持的 Debian 或 Ubuntu：${os_id:-unknown} ${os_version_id}" ;;
   esac
 
-  arch="$(uname -m)"
+  arch="$(uname -m)";
   case "${arch}" in
     x86_64|amd64|aarch64|arm64) ;;
     *) die "不支持的 CPU 架构：${arch}（仅支持 x86_64/amd64 和 aarch64/arm64）" ;;
@@ -442,6 +485,14 @@ validate_snell_psk() {
   [[ "$1" =~ ^[A-Za-z0-9._~!@%+=:-]{12,255}$ ]]
 }
 
+validate_naive_username() {
+  [[ "$1" =~ ^[A-Za-z0-9._@-]{1,64}$ ]]
+}
+
+validate_naive_password() {
+  [[ "$1" =~ ^[A-Za-z0-9._~!@%+=:-]{12,128}$ ]]
+}
+
 normalize_xhttp_path() {
   local path="$1"
   [[ "${path}" != *"?"* && "${path}" != *"#"* ]] || return 1
@@ -449,7 +500,7 @@ normalize_xhttp_path() {
   [[ "${path}" == */ ]] || path="${path}/"
   [[ "${path}" =~ ^/[A-Za-z0-9._~/-]+/$ ]] || return 1
   [[ "${path}" != *"//"* ]] || return 1
-  [[ "${path}" != "/" ]] || return 1
+  [[ "${path}"   != "/" ]] || return 1
   printf '%s' "${path}"
 }
 
@@ -485,6 +536,9 @@ state_port_or_default() {
 
 install_uses_protocol() {
   local protocol="$1"
+  if [[ "${protocol}" == "naiveproxy" ]] && [[ "${MODE}" == "all" ]]; then
+    return 1
+  fi
   [[ "${MODE}" == "all" || "${MODE}" == "${protocol}" ]] && return 0
   state_has_node "${protocol}"
 }
@@ -497,6 +551,10 @@ install_uses_anytls_relay() {
   install_uses_protocol anytls
 }
 
+install_uses_caddy() {
+  install_uses_protocol naiveproxy
+}
+
 validate_ports() {
   local https_port="${NGINX_HTTPS_PORT}"
   local fallback_port="${NGINX_HTTPS_FALLBACK_PORT}"
@@ -506,21 +564,21 @@ validate_ports() {
   if [[ -f "${STATE_FILE}" ]] && command -v jq >/dev/null 2>&1; then
     state_port="$(jq -r '.https_port // empty' "${STATE_FILE}" 2>/dev/null || true)"
     if [[ -n "${state_port}" ]]; then
-      if [[ "${NGINX_HTTPS_PORT_EXPLICIT}" == "1" && "${state_port}" != "${NGINX_HTTPS_PORT}" ]]; then
+      if [[ "${NGINX_HTTPS_PORT_EXPLICIT}" == "1" && "${state_port}"   != "${NGINX_HTTPS_PORT}" ]]; then
         die "状态文件记录的内部 HTTPS 端口是 ${state_port}，本次参数是 ${NGINX_HTTPS_PORT}。"
       fi
       https_port="${state_port}"
     fi
     state_port="$(jq -r '.https_fallback_port // empty' "${STATE_FILE}" 2>/dev/null || true)"
     if [[ -n "${state_port}" ]]; then
-      if [[ "${NGINX_HTTPS_FALLBACK_PORT_EXPLICIT}" == "1" && "${state_port}" != "${NGINX_HTTPS_FALLBACK_PORT}" ]]; then
+      if [[ "${NGINX_HTTPS_FALLBACK_PORT_EXPLICIT}" == "1" && "${state_port}"   != "${NGINX_HTTPS_FALLBACK_PORT}" ]]; then
         die "状态文件记录的 HTTPS 回落端口是 ${state_port}，本次参数是 ${NGINX_HTTPS_FALLBACK_PORT}。"
       fi
       fallback_port="${state_port}"
     fi
     state_port="$(jq -r '.anytls_relay_port // empty' "${STATE_FILE}" 2>/dev/null || true)"
     if [[ -n "${state_port}" ]]; then
-      if [[ "${ANYTLS_RELAY_PORT_EXPLICIT}" == "1" && "${state_port}" != "${ANYTLS_RELAY_PORT}" ]]; then
+      if [[ "${ANYTLS_RELAY_PORT_EXPLICIT}" == "1" && "${state_port}"   != "${ANYTLS_RELAY_PORT}" ]]; then
         die "状态文件记录的 AnyTLS relay 端口是 ${state_port}，本次参数是 ${ANYTLS_RELAY_PORT}。"
       fi
       relay_port="${state_port}"
@@ -548,6 +606,9 @@ validate_ports() {
   fi
   if state_has_node snell; then
     port_specs+=("Snell:$(state_port_or_default snell "${SNELL_PORT}")")
+  fi
+  if install_uses_protocol naiveproxy; then
+    port_specs+=("NaiveProxy:$(state_port_or_default naiveproxy "${NAIVE_PORT}")")
   fi
 
   local spec label port
@@ -647,6 +708,20 @@ validate_flags() {
   validate_port "${SNELL_PORT}" || die "SNELL_PORT 必须是 1024-65535 之间的端口。"
   [[ -z "${SNELL_PSK}" ]] || validate_snell_psk "${SNELL_PSK}" \
     || die "SNELL_PSK 长度必须为 12-255，且只能包含字母、数字和 ._~!@%+=:-。"
+  [[ -z "${NAIVE_USERNAME}" ]] || validate_naive_username "${NAIVE_USERNAME}" \
+    || die "NAIVE_USERNAME 格式不合法。"
+  [[ -z "${NAIVE_PASSWORD}" ]] || validate_naive_password "${NAIVE_PASSWORD}" \
+    || die "NAIVE_PASSWORD 长度必须为 12-128，且只能包含字母、数字和._~!@%+=:-。"
+  [[ "${ROTATE_NAIVE_PASSWORD}" == "0" || "${ROTATE_NAIVE_PASSWORD}" == "1" ]] \
+    || die "ROTATE_NAIVE_PASSWORD 只能是 0 或 1。"
+  [[ "${FORCE_NAIVE_INSTALL}" == "0" || "${FORCE_NAIVE_INSTALL}" == "1" ]] \
+    || die "FORCE_NAIVE_INSTALL 只能是 0 或 1。"
+  [[ "${FORCE_CADDY_INSTALL}" == "0" || "${FORCE_CADDY_INSTALL}" == "1" ]] \
+    || die "FORCE_CADDY_INSTALL 只能是 0 或 1。"
+  [[ "${NAIVE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] \
+    || die "NAIVE_VERSION 必须是 vx.y.z.w-n 格式。"
+  [[ "${CADDY_NAIVE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+-naive[0-9]+$ ]] \
+    || die "CADDY_NAIVE_VERSION 必须是 vx.y.z-naiveN 格式。"
   [[ "${ROTATE_SNELL_PSK}" == "0" || "${ROTATE_SNELL_PSK}" == "1" ]] \
     || die "ROTATE_SNELL_PSK 只能是 0 或 1。"
   [[ "${FORCE_SNELL_INSTALL}" == "0" || "${FORCE_SNELL_INSTALL}" == "1" ]] \
@@ -711,6 +786,25 @@ parse_args() {
         (($# >= 2)) || die "--anytls-domain 缺少参数。"
         ANYTLS_DOMAIN="$2"
         shift 2
+        ;;
+      --naive-domain)
+        (($# >= 2)) || die "--naive-domain 缺少参数。"
+        NAIVE_DOMAIN="$2"
+        shift 2
+        ;;
+      --naive-username)
+        (($# >= 2)) || die "--naive-username 缺少参数。"
+        NAIVE_USERNAME="$2"
+        shift 2
+        ;;
+      --naive-password)
+        (($# >= 2)) || die "--naive-password 缺少参数。"
+        NAIVE_PASSWORD="$2"
+        shift 2
+        ;;
+      --rotate-naive-password)
+        ROTATE_NAIVE_PASSWORD=1
+        shift
         ;;
       --email)
         (($# >= 2)) || die "--email 缺少参数。"
@@ -870,7 +964,7 @@ parse_args() {
       clash|surge|uri|json|list) ;;
       *) die "--format 只能是 clash、surge、uri、json 或 list。" ;;
     esac
-  elif [[ "${EXPORT_FORMAT}" != "clash" ]]; then
+  elif [[ "${EXPORT_FORMAT}"   != "clash" ]]; then
     die "--format 只能与 export 命令一起使用。"
   fi
 }
@@ -899,7 +993,7 @@ site_profile_needs_rewrite() {
   local previous
   previous="$(state_value "${protocol}" site_profile)"
   previous="${previous:-auto}"
-  if [[ "${previous}" != "${profile}" ]]; then
+  if [[ "${previous}"   != "${profile}" ]]; then
     printf '1'
   else
     printf '%s' "${FORCE_SITE_REWRITE}"
@@ -941,21 +1035,21 @@ init_state() {
   local existing_port
   existing_port="$(jq -r '.https_port // empty' "${STATE_FILE}")"
   if [[ -n "${existing_port}" ]]; then
-    if [[ "${NGINX_HTTPS_PORT_EXPLICIT}" == "1" && "${existing_port}" != "${NGINX_HTTPS_PORT}" ]]; then
+    if [[ "${NGINX_HTTPS_PORT_EXPLICIT}" == "1" && "${existing_port}"   != "${NGINX_HTTPS_PORT}" ]]; then
       die "状态文件记录的内部 HTTPS 端口是 ${existing_port}，本次参数是 ${NGINX_HTTPS_PORT}。"
     fi
     NGINX_HTTPS_PORT="${existing_port}"
   fi
   existing_port="$(jq -r '.https_fallback_port // empty' "${STATE_FILE}")"
   if [[ -n "${existing_port}" ]]; then
-    if [[ "${NGINX_HTTPS_FALLBACK_PORT_EXPLICIT}" == "1" && "${existing_port}" != "${NGINX_HTTPS_FALLBACK_PORT}" ]]; then
+    if [[ "${NGINX_HTTPS_FALLBACK_PORT_EXPLICIT}" == "1" && "${existing_port}"   != "${NGINX_HTTPS_FALLBACK_PORT}" ]]; then
       die "状态文件记录的 HTTPS 回落端口是 ${existing_port}，本次参数是 ${NGINX_HTTPS_FALLBACK_PORT}。"
     fi
     NGINX_HTTPS_FALLBACK_PORT="${existing_port}"
   fi
   existing_port="$(jq -r '.anytls_relay_port // empty' "${STATE_FILE}")"
   if [[ -n "${existing_port}" ]]; then
-    if [[ "${ANYTLS_RELAY_PORT_EXPLICIT}" == "1" && "${existing_port}" != "${ANYTLS_RELAY_PORT}" ]]; then
+    if [[ "${ANYTLS_RELAY_PORT_EXPLICIT}" == "1" && "${existing_port}"   != "${ANYTLS_RELAY_PORT}" ]]; then
       die "状态文件记录的 AnyTLS relay 端口是 ${existing_port}，本次参数是 ${ANYTLS_RELAY_PORT}。"
     fi
     ANYTLS_RELAY_PORT="${existing_port}"
@@ -1009,9 +1103,10 @@ choose_interactive_mode() {
   5. 部署 Snell v5
   6. 部署全部 Nginx 协议
   7. 查看当前状态
-  8. 退出
+  8. 部署 NaiveProxy（独立 Caddy）
+  9. 退出
 MENU
-  read -r -p "请输入选项 [1-8]: " choice
+  read -r -p "请输入选项 [1-9]: " choice
   case "${choice}" in
     1) MODE="xhttp" ;;
     2) MODE="reality" ;;
@@ -1020,7 +1115,8 @@ MENU
     5) MODE="snell" ;;
     6) MODE="all" ;;
     7) status; exit 0 ;;
-    8) exit 0 ;;
+    8) MODE="naiveproxy";;
+    9) exit 0 ;;
     *) die "无效选项：${choice}" ;;
   esac
 }
@@ -1179,11 +1275,12 @@ prompt_domain() {
 }
 
 resolve_domains() {
-  local existing_xhttp existing_reality existing_xhttp_reality existing_anytls
+  local existing_xhttp existing_reality existing_xhttp_reality existing_anytls existing_naiveproxy
   existing_xhttp="$(state_value xhttp domain)"
   existing_reality="$(state_value reality domain)"
   existing_xhttp_reality="$(state_value xhttp-reality domain)"
   existing_anytls="$(state_value anytls domain)"
+  existing_naiveproxy="$(state_value naiveproxy domain)"
 
   case "${MODE}" in
     all|xhttp)
@@ -1241,6 +1338,19 @@ resolve_domains() {
       ;;
   esac
 
+  case "${MODE}" in
+    naiveproxy)
+      if [[ -z "${NAIVE_DOMAIN}" ]]; then
+        if [[ -n "${existing_naiveproxy}" ]]; then
+          NAIVE_DOMAIN="${existing_naiveproxy}"
+        elif [[ "${INTERACTIVE}" == "1" ]]; then
+          NAIVE_DOMAIN="$(prompt_domain naiveproxy "")"
+        else
+          die "安装 NaiveProxy 时必须提供 --naive-domain。"
+        fi
+      fi;
+  esac
+
   if [[ "${MODE}" == "all" || "${MODE}" == "xhttp" ]]; then
     validate_domain "${XHTTP_DOMAIN}" || die "XHTTP 域名格式不合法：${XHTTP_DOMAIN}"
   fi
@@ -1253,6 +1363,9 @@ resolve_domains() {
   if [[ "${MODE}" == "all" || "${MODE}" == "anytls" ]]; then
     validate_domain "${ANYTLS_DOMAIN}" || die "AnyTLS 域名格式不合法：${ANYTLS_DOMAIN}"
   fi
+  if [[ "${MODE}" == "naiveproxy" ]]; then
+    validate_domain "${NAIVE_DOMAIN}" || die "NaiveProxy 域名格式不合法：${NAIVE_DOMAIN}"
+  fi
 
   local domains=() duplicate
   [[ -n "${XHTTP_DOMAIN}" ]] && domains+=("${XHTTP_DOMAIN}")
@@ -1264,16 +1377,16 @@ resolve_domains() {
     [[ -z "${duplicate}" ]] || die "XHTTP、REALITY、XHTTP + REALITY 和 AnyTLS 必须使用不同域名：${duplicate}"
   fi
 
-  if [[ -n "${existing_xhttp}" && -n "${XHTTP_DOMAIN}" && "${existing_xhttp}" != "${XHTTP_DOMAIN}" ]]; then
+  if [[ -n "${existing_xhttp}" && -n "${XHTTP_DOMAIN}" && "${existing_xhttp}"   != "${XHTTP_DOMAIN}" ]]; then
     die "XHTTP 已使用域名 ${existing_xhttp}，更改域名需要先手动迁移旧节点。"
   fi
-  if [[ -n "${existing_reality}" && -n "${REALITY_DOMAIN}" && "${existing_reality}" != "${REALITY_DOMAIN}" ]]; then
+  if [[ -n "${existing_reality}" && -n "${REALITY_DOMAIN}" && "${existing_reality}"   != "${REALITY_DOMAIN}" ]]; then
     die "REALITY 已使用域名 ${existing_reality}，更改域名需要先手动迁移旧节点。"
   fi
-  if [[ -n "${existing_xhttp_reality}" && -n "${XHTTP_REALITY_DOMAIN}" && "${existing_xhttp_reality}" != "${XHTTP_REALITY_DOMAIN}" ]]; then
+  if [[ -n "${existing_xhttp_reality}" && -n "${XHTTP_REALITY_DOMAIN}" && "${existing_xhttp_reality}"   != "${XHTTP_REALITY_DOMAIN}" ]]; then
     die "XHTTP + REALITY 已使用域名 ${existing_xhttp_reality}，更改域名需要先手动迁移旧节点。"
   fi
-  if [[ -n "${existing_anytls}" && -n "${ANYTLS_DOMAIN}" && "${existing_anytls}" != "${ANYTLS_DOMAIN}" ]]; then
+  if [[ -n "${existing_anytls}" && -n "${ANYTLS_DOMAIN}" && "${existing_anytls}"   != "${ANYTLS_DOMAIN}" ]]; then
     die "AnyTLS 已使用域名 ${existing_anytls}，更改域名需要先手动迁移旧节点。"
   fi
 }
@@ -1292,6 +1405,21 @@ detect_snell_public_ipv4() {
     fi
   done
   return 1
+}
+
+require_naiveproxy_exclusive_host() {
+  local service
+  if [[ -f "${STATE_FILE}" ]] && jq -e '
+    (.xhttp != null) or (.reality != null) or (.xhttp_reality != null) or
+    (.anytls != null) or (.snell != null)
+  ' "${STATE_FILE}" >/dev/null 2>&1; then
+    die "检测到已安装的其它协议。NaiveProxy 使用 Caddy 独占公网 443，请先卸载现有节点：sudo kp uninstall all --yes"
+  fi
+  for service in nginx apache2 httpd haproxy caddy caddy-naive xray.service sing-box.service; do
+    if systemctl is-active --quiet "${service}" 2>/dev/null; then
+      die "检测到 ${service} 正在运行。NaiveProxy 需要 Caddy 独占公网 443，请先停止并卸载旧服务。"
+    fi
+  done
 }
 
 resolve_snell_host() {
@@ -1347,6 +1475,14 @@ install_dependencies() {
     "${ACME_ROOT}/.well-known/acme-challenge"
   install -d -m 0750 /usr/local/etc/xray
   install -d -m 0700 /root/proxy-stack-clients
+}
+
+install_naiveproxy_dependencies() {
+  info "安装 NaiveProxy 系统依赖"
+  apt-get update -y
+  DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    ca-certificates curl jq xz-utils openssl iproute2 util-linux
+  install -d -m 0700 "${CLIENT_DIR}" "${NAIVE_CONFIG_DIR}" "${CADDY_CONFIG_DIR}"
 }
 
 install_snell_dependencies() {
@@ -1417,6 +1553,56 @@ create_backup() {
   done
   prune_backups
   info "当前配置已备份到 ${BACKUP_DIR}"
+}
+
+create_naiveproxy_backup() {
+  local stamp backup_file
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  install -d -m 0700 "${BACKUP_ROOT}" "${BACKUP_ROOT}/naive"
+  BACKUP_DIR="$(mktemp -d "${BACKUP_ROOT}/${stamp}.XXXXXX")"
+  [[ -f "${STATE_FILE}" ]] && cp -a "${STATE_FILE}" "${BACKUP_DIR}/state.json"
+  [[ -f "${NAIVE_CONFIG}" ]] && cp -a "${NAIVE_CONFIG}" "${BACKUP_DIR}/naive/server.json"
+  [[ -f "${NAIVE_SERVICE_FILE}" ]] && cp -a "${NAIVE_SERVICE_FILE}" "${BACKUP_DIR}/naive/naiveproxy.service"
+  [[ -f "${CADDY_CONFIG}" ]] && cp -a "${CADDY_CONFIG}" "${BACKUP_DIR}/naive/Caddyfile"
+  [[ -f "${CADDY_SERVICE_FILE}" ]] && cp -a "${CADDY_SERVICE_FILE}" "${BACKUP_DIR}/naive/caddy-naive.service"
+  if [[ -d "${CLIENT_DIR}" ]]; then
+    shopt -s nullglob
+    for backup_file in "${CLIENT_DIR}"/naive-*; do
+      cp -a -- "${backup_file}" "${BACKUP_DIR}/naive/"
+    done
+    shopt -u nullglob
+  fi
+  prune_backups
+  info "当前 NaiveProxy 配置已备份到 ${BACKUP_DIR}"
+}
+
+restore_naiveproxy_backup() {
+  local backup_file
+  warn "NaiveProxy 部署失败，正在从 ${BACKUP_DIR} 回滚。"
+  systemctl disable --now "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  systemctl disable --now "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+  restore_file_from_backup "${BACKUP_DIR}/naive/server.json" "${NAIVE_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/naive/Caddyfile" "${CADDY_CONFIG}"
+  restore_file_from_backup "${BACKUP_DIR}/naive/naiveproxy.service" "${NAIVE_SERVICE_FILE}"
+  restore_file_from_backup "${BACKUP_DIR}/naive/caddy-naive.service" "${CADDY_SERVICE_FILE}"
+  restore_file_from_backup "${BACKUP_DIR}/state.json" "${STATE_FILE}"
+  install -d -m 0700 "${CLIENT_DIR}"
+  shopt -s nullglob
+  for backup_file in "${CLIENT_DIR}"/naive-*; do
+    rm -f -- "${backup_file}"
+  done
+  for backup_file in "${BACKUP_DIR}/naive"/naive-*; do
+    cp -a -- "${backup_file}" "${CLIENT_DIR}/"
+  done
+  shopt -u nullglob
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [[ -f "${STATE_FILE}" ]] && jq -e '.naiveproxy != null' "${STATE_FILE}" >/dev/null 2>&1; then
+    systemctl enable "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl enable "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    systemctl restart "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1 || warn "旧 NaiveProxy 服务恢复失败。"
+    systemctl restart "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1 || warn "旧 Caddy NaiveProxy 服务恢复失败。"
+  fi
+  warn "NaiveProxy 回滚完成；备份仍保留在 ${BACKUP_DIR}。"
 }
 
 restore_file_from_backup() {
@@ -1555,6 +1741,8 @@ watch_install_exit() {
   if ((rc != 0 && INSTALL_TX_ACTIVE == 1 && INSTALL_COMMITTED == 0)); then
     if [[ "${INSTALL_TX_KIND}" == "snell" ]]; then
       restore_snell_backup
+    elif [[ "${INSTALL_TX_KIND}" == "naiveproxy" ]]; then
+      restore_naiveproxy_backup
     else
       restore_backup
     fi
@@ -1624,7 +1812,7 @@ ensure_xray_user() {
 ensure_sing_box_cert_dir() {
   # 脚本 umask 077 下 install -d 会把父目录（默认 /etc/sing-box）建成 0700，
   # 导致 sing-box 用户无法进入目录读取证书，这里显式修正父目录权限。
-  if [[ -n "${SING_BOX_CERT_ROOT}" && "${SING_BOX_CERT_ROOT}" != "/" ]]; then
+  if [[ -n "${SING_BOX_CERT_ROOT}" && "${SING_BOX_CERT_ROOT}"   != "/" ]]; then
     install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CERT_ROOT}"
   fi
   install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CERT_DIR}"
@@ -1639,6 +1827,27 @@ ensure_sing_box_user() {
   fi
   install -d -m 0750 -o root -g "${SING_BOX_USER}" "${SING_BOX_CONFIG_DIR}"
   ensure_sing_box_cert_dir
+}
+
+ensure_naive_user() {
+  if ! getent group "${NAIVE_USER}" >/dev/null 2>&1; then
+    groupadd --system "${NAIVE_USER}"
+  fi
+  if ! id -u "${NAIVE_USER}" >/dev/null 2>&1; then
+    useradd --system --gid "${NAIVE_USER}" --home-dir /nonexistent --shell /usr/sbin/nologin "${NAIVE_USER}"
+  fi
+  install -d -m 0750 -o root -g "${NAIVE_USER}" "${NAIVE_CONFIG_DIR}"
+}
+
+ensure_caddy_user() {
+  if ! getent group "${CADDY_USER}" >/dev/null 2>&1; then
+    groupadd --system "${CADDY_USER}"
+  fi
+  if ! id -u "${CADDY_USER}" >/dev/null 2>&1; then
+    useradd --system --gid "${CADDY_USER}" --home-dir /nonexistent --shell /usr/sbin/nologin "${CADDY_USER}"
+  fi
+  install -d -m 0750 -o root -g "${CADDY_USER}" "${CADDY_CONFIG_DIR}"
+  install -d -m 0755 /var/lib/caddy-naive /var/log/caddy-naive
 }
 
 ensure_snell_user() {
@@ -1665,7 +1874,7 @@ validate_snell_ports() {
   local existing_port port label other_port
   existing_port="$(jq -r '.snell.port // empty' "${STATE_FILE}" 2>/dev/null || true)"
   if [[ -n "${existing_port}" ]]; then
-    if [[ "${SNELL_PORT_EXPLICIT}" == "1" && "${SNELL_PORT}" != "${existing_port}" ]]; then
+    if [[ "${SNELL_PORT_EXPLICIT}" == "1" && "${SNELL_PORT}"   != "${existing_port}" ]]; then
       die "Snell 已使用端口 ${existing_port}，不能直接改为 ${SNELL_PORT}；请先卸载后重新安装。"
     fi
     port="${existing_port}"
@@ -1796,7 +2005,7 @@ install_xray_binary() {
       || { [[ -n "${installed_version}" ]] && version_at_least "${installed_version}" "${XRAY_VERSION}"; }; then
       local detected_xray
       detected_xray="$(command -v xray)"
-      if [[ "${detected_xray}" != "/usr/local/bin/xray" ]]; then
+      if [[ "${detected_xray}"   != "/usr/local/bin/xray" ]]; then
         install -m 0755 "${detected_xray}" /usr/local/bin/xray
       fi
       info "复用现有 Xray：$(xray version 2>/dev/null | head -n 1)"
@@ -1852,7 +2061,7 @@ install_sing_box_binary() {
       || { [[ -n "${installed_version}" ]] && version_at_least "${installed_version}" "${SING_BOX_VERSION}"; }; then
       local detected_sing_box
       detected_sing_box="$(command -v sing-box)"
-      if [[ "${detected_sing_box}" != "${SING_BOX_BIN}" ]]; then
+      if [[ "${detected_sing_box}"   != "${SING_BOX_BIN}" ]]; then
         install -m 0755 "${detected_sing_box}" "${SING_BOX_BIN}"
       fi
       info "复用现有 sing-box：$(sing-box version 2>/dev/null | head -n 1)"
@@ -1900,6 +2109,86 @@ install_sing_box_binary() {
   sing_box_bin="$(find "${unpack_dir}" -type f -name sing-box -perm -111 | head -n 1)"
   [[ -n "${sing_box_bin}" ]] || die "sing-box 压缩包中没有找到可执行文件。"
   install -m 0755 "${sing_box_bin}" "${SING_BOX_BIN}"
+}
+
+naive_installed_version() {
+  "${NAIVE_BIN}" --version 2>&1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-[0-9]+' | head -n 1 || true
+}
+
+caddy_naive_installed_version() {
+  "${CADDY_BIN}" version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+-naive[0-9]+' | head -n 1 || true
+}
+
+install_naive_binary() {
+  local installed_version=""
+  if [[ -x "${NAIVE_BIN}" && "${FORCE_NAIVE_INSTALL}" != "1" ]]; then
+    installed_version="$(naive_installed_version)"
+    if [[ "${installed_version}" == "${NAIVE_VERSION#v}" ]]; then
+      info "复用现有 NaiveProxy：${NAIVE_VERSION}"
+      return
+    fi
+    warn "现有 NaiveProxy ${installed_version:-unknown} 不是要求的 ${NAIVE_VERSION}，将安装固定版本。"
+  fi
+
+  local arch asset_url digest archive unpack_dir naive_bin
+  case "$(uname -m)" in
+    x86_64|amd64)
+      arch="x64"
+      digest="80214dfea1767f6ecf63a3a79dc9f48b203460f51abc609357fff48dd5844c7d"
+      ;;
+    aarch64|arm64)
+      arch="arm64"
+      digest="8f4d917fa39a5d8cf1c17fc12ffd99ba84c015b62b43461d09cc074ca4114d8d"
+      ;;
+    *) die "NaiveProxy 不支持当前 CPU 架构：$(uname -m)";;
+  esac
+  archive="${TMP_RUNTIME}/naiveproxy-linux-${arch}.tar.xz"
+  asset_url="https://github.com/klzgrad/naiveproxy/releases/download/${NAIVE_VERSION}/naiveproxy-${NAIVE_VERSION}-linux-${arch}.tar.xz"
+  info "下载并校验 NaiveProxy ${NAIVE_VERSION}"
+  curl -fL --retry 3 --connect-timeout 15 -o "${archive}" "${asset_url}" \
+    || die "NaiveProxy 服务端下载失败。"
+  printf '%s %s\n' "${digest}" "${archive}" | sha256sum -c - >/dev/null \
+    || die "NaiveProxy 服务端 SHA-256 校验失败。"
+  unpack_dir="${TMP_RUNTIME}/naive-unpack"
+  install -d -m 0700 "${unpack_dir}"
+  tar -xJf "${archive}" -C "${unpack_dir}"
+  naive_bin="$(find "${unpack_dir}" -type f -name naive -perm -111 | head -n 1)"
+  [[ -n "${naive_bin}" ]] || die "NaiveProxy 压缩包中没有找到 naive 可执行文件。"
+  install -m 0755 "${naive_bin}" "${NAIVE_BIN}"
+}
+
+install_caddy_naive_binary() {
+  local installed_version=""
+  if [[ -x "${CADDY_BIN}" && "${FORCE_CADDY_INSTALL}" != "1" ]]; then
+    installed_version="$(caddy_naive_installed_version)"
+    if [[ "${installed_version#v}" == "${CADDY_NAIVE_VERSION#v}" ]]; then
+      info "复用现有 Caddy NaiveProxy：${CADDY_NAIVE_VERSION}"
+      return
+    fi
+    warn "现有 Caddy NaiveProxy ${installed_version:-unknown} 不是要求的 ${CADDY_NAIVE_VERSION}，将安装固定版本。"
+  fi
+
+  local arch asset_url digest archive unpack_dir caddy_bin
+  case "$(uname -m)" in
+    x86_64|amd64|aarch64|arm64)
+      arch="$(uname -m)"
+      ;;
+    *) die "Caddy NaiveProxy 不支持当前 CPU 架构：$(uname -m)";;
+  esac
+  archive="${TMP_RUNTIME}/caddy-forwardproxy-naive.tar.xz"
+  asset_url="https://github.com/klzgrad/forwardproxy/releases/download/${CADDY_NAIVE_VERSION}/caddy-forwardproxy-naive.tar.xz"
+  digest="c273dc07dd79c5919f97639cbdcb559d40ce90475dbd8aac80641b0a8c8065ff"
+  info "下载并校验 Caddy NaiveProxy ${CADDY_NAIVE_VERSION}"
+  curl -fL --retry 3 --connect-timeout 15 -o "${archive}" "${asset_url}" \
+    || die "Caddy NaiveProxy 下载失败。"
+  printf '%s %s\n' "${digest}" "${archive}" | sha256sum -c - >/dev/null \
+    || die "Caddy NaiveProxy SHA-256 校验失败。"
+  unpack_dir="${TMP_RUNTIME}/caddy-naive-unpack"
+  install -d -m 0700 "${unpack_dir}"
+  tar -xJf "${archive}" -C "${unpack_dir}"
+  caddy_bin="$(find "${unpack_dir}" -type f -name caddy -perm -111 | head -n 1)"
+  [[ -n "${caddy_bin}" ]] || die "Caddy NaiveProxy 压缩包中没有找到 caddy 可执行文件。"
+  install -m 0755 "${caddy_bin}" "${CADDY_BIN}"
 }
 
 install_snell_binary() {
@@ -1996,11 +2285,16 @@ ensure_certificate() {
 
   info "申请或更新 ${domain} 的证书"
   local -a certbot_args=(
-    certonly --webroot -w "${ACME_ROOT}"
+    certonly
     -d "${domain}" --cert-name "${domain}"
     --non-interactive --agree-tos --keep-until-expiring
     --preferred-challenges http
   )
+  if jq -e '.naiveproxy != null' "${STATE_FILE}" >/dev/null 2>&1; then
+    certbot_args+=(--standalone)
+  else
+    certbot_args+=(--webroot -w "${ACME_ROOT}")
+  fi
   if [[ "${need_force}" == "1" ]]; then
     certbot_args+=(--force-renewal)
   fi
@@ -2247,11 +2541,11 @@ prepare_xhttp_node() {
   validate_domain "${domain}" || die "XHTTP 域名格式不合法：${domain}"
 
   other_domain="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 REALITY 不能使用同一个域名。"
+  [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] || die "XHTTP 与 REALITY 不能使用同一个域名。"
   other_domain="$(jq -r '.xhttp_reality.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 XHTTP + REALITY 不能使用同一个域名。"
+  [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] || die "XHTTP 与 XHTTP + REALITY 不能使用同一个域名。"
   other_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 AnyTLS 不能使用同一个域名。"
+  [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] || die "XHTTP 与 AnyTLS 不能使用同一个域名。"
 
   existing_uuid="$(jq -r 'if . == null then empty else .uuid // empty end' <<<"${existing}")"
   existing_path="$(jq -r 'if . == null then empty else .path // empty end' <<<"${existing}")"
@@ -2287,7 +2581,7 @@ prepare_xhttp_node() {
   if [[ "${port}" == "0" ]]; then
     port="${XHTTP_PORT}"
   fi
-  if [[ "${existing_port}" != "0" && "${XHTTP_PORT_EXPLICIT}" == "1" && "${XHTTP_PORT}" != "${existing_port}" ]]; then
+  if [[ "${existing_port}"   != "0" && "${XHTTP_PORT_EXPLICIT}" == "1" && "${XHTTP_PORT}"   != "${existing_port}" ]]; then
     die "XHTTP 已使用端口 ${existing_port}，不能直接改为 ${XHTTP_PORT}；请先迁移节点。"
   fi
   validate_port "${port}" || die "XHTTP 端口不合法：${port}"
@@ -2325,11 +2619,11 @@ prepare_reality_node() {
   validate_domain "${domain}" || die "REALITY 域名格式不合法：${domain}"
 
   other_domain="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP 与 REALITY 不能使用同一个域名。"
+  [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] || die "XHTTP 与 REALITY 不能使用同一个域名。"
   other_domain="$(jq -r '.xhttp_reality.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "REALITY 与 XHTTP + REALITY 不能使用同一个域名。"
+  [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] || die "REALITY 与 XHTTP + REALITY 不能使用同一个域名。"
   other_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "REALITY 与 AnyTLS 不能使用同一个域名。"
+  [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] || die "REALITY 与 AnyTLS 不能使用同一个域名。"
 
   existing_uuid="$(jq -r 'if . == null then empty else .uuid // empty end' <<<"${existing}")"
   existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
@@ -2362,7 +2656,7 @@ prepare_reality_node() {
   if [[ "${port}" == "0" ]]; then
     port="${REALITY_PORT}"
   fi
-  if [[ "${existing_port}" != "0" && "${REALITY_PORT_EXPLICIT}" == "1" && "${REALITY_PORT}" != "${existing_port}" ]]; then
+  if [[ "${existing_port}"   != "0" && "${REALITY_PORT_EXPLICIT}" == "1" && "${REALITY_PORT}"   != "${existing_port}" ]]; then
     die "REALITY 已使用端口 ${existing_port}，不能直接改为 ${REALITY_PORT}；请先迁移节点。"
   fi
   validate_port "${port}" || die "REALITY 端口不合法：${port}"
@@ -2395,11 +2689,11 @@ prepare_xhttp_reality_node() {
   validate_domain "${domain}" || die "XHTTP + REALITY 域名格式不合法：${domain}"
 
   other_domain="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP + REALITY 与 XHTTP 不能使用同一个域名。"
+  [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] || die "XHTTP + REALITY 与 XHTTP 不能使用同一个域名。"
   other_domain="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP + REALITY 与 REALITY 不能使用同一个域名。"
+  [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] || die "XHTTP + REALITY 与 REALITY 不能使用同一个域名。"
   other_domain="$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_domain}" || "${other_domain}" != "${domain}" ]] || die "XHTTP + REALITY 与 AnyTLS 不能使用同一个域名。"
+  [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] || die "XHTTP + REALITY 与 AnyTLS 不能使用同一个域名。"
 
   existing_uuid="$(jq -r 'if . == null then empty else .uuid // empty end' <<<"${existing}")"
   existing_path="$(jq -r 'if . == null then empty else .path // empty end' <<<"${existing}")"
@@ -2450,7 +2744,7 @@ prepare_xhttp_reality_node() {
   if [[ "${port}" == "0" ]]; then
     port="${XHTTP_REALITY_PORT}"
   fi
-  if [[ "${existing_port}" != "0" && "${XHTTP_REALITY_PORT_EXPLICIT}" == "1" && "${XHTTP_REALITY_PORT}" != "${existing_port}" ]]; then
+  if [[ "${existing_port}"   != "0" && "${XHTTP_REALITY_PORT_EXPLICIT}" == "1" && "${XHTTP_REALITY_PORT}"   != "${existing_port}" ]]; then
     die "XHTTP + REALITY 已使用端口 ${existing_port}，不能直接改为 ${XHTTP_REALITY_PORT}；请先迁移节点。"
   fi
   validate_port "${port}" || die "XHTTP + REALITY 端口不合法：${port}"
@@ -2493,9 +2787,9 @@ prepare_anytls_node() {
   other_xhttp="$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")"
   other_reality="$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")"
   other_xhttp_reality="$(jq -r '.xhttp_reality.domain // empty' "${NEW_STATE_FILE}")"
-  [[ -z "${other_xhttp}" || "${other_xhttp}" != "${domain}" ]] || die "AnyTLS 与 XHTTP 不能使用同一个域名。"
-  [[ -z "${other_reality}" || "${other_reality}" != "${domain}" ]] || die "AnyTLS 与 REALITY 不能使用同一个域名。"
-  [[ -z "${other_xhttp_reality}" || "${other_xhttp_reality}" != "${domain}" ]] || die "AnyTLS 与 XHTTP + REALITY 不能使用同一个域名。"
+  [[ -z "${other_xhttp}" || "${other_xhttp}"   != "${domain}" ]] || die "AnyTLS 与 XHTTP 不能使用同一个域名。"
+  [[ -z "${other_reality}" || "${other_reality}"   != "${domain}" ]] || die "AnyTLS 与 REALITY 不能使用同一个域名。"
+  [[ -z "${other_xhttp_reality}" || "${other_xhttp_reality}"   != "${domain}" ]] || die "AnyTLS 与 XHTTP + REALITY 不能使用同一个域名。"
 
   existing_password="$(jq -r 'if . == null then empty else .password // empty end' <<<"${existing}")"
   existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
@@ -2515,7 +2809,7 @@ prepare_anytls_node() {
   if [[ "${port}" == "0" ]]; then
     port="${ANYTLS_PORT}"
   fi
-  if [[ "${existing_port}" != "0" && "${ANYTLS_PORT_EXPLICIT}" == "1" && "${ANYTLS_PORT}" != "${existing_port}" ]]; then
+  if [[ "${existing_port}"   != "0" && "${ANYTLS_PORT_EXPLICIT}" == "1" && "${ANYTLS_PORT}"   != "${existing_port}" ]]; then
     die "AnyTLS 已使用端口 ${existing_port}，不能直接改为 ${ANYTLS_PORT}；请先迁移节点。"
   fi
   validate_port "${port}" || die "AnyTLS 端口不合法：${port}"
@@ -2548,17 +2842,17 @@ prepare_snell_node() {
   host="${SNELL_HOST:-${existing_host}}"
   validate_snell_host "${host}" || die "Snell 服务器地址格式不合法：${host}"
 
-  if [[ "${existing_port}" != "0" && "${SNELL_PORT_EXPLICIT}" == "1" && "${SNELL_PORT}" != "${existing_port}" ]]; then
+  if [[ "${existing_port}"   != "0" && "${SNELL_PORT_EXPLICIT}" == "1" && "${SNELL_PORT}"   != "${existing_port}" ]]; then
     die "Snell 已使用端口 ${existing_port}，不能直接改为 ${SNELL_PORT}；请先卸载后重新安装。"
   fi
   port="${SNELL_PORT}"
-  if [[ "${existing_port}" != "0" ]]; then
+  if [[ "${existing_port}"   != "0" ]]; then
     port="${existing_port}"
   fi
   validate_port "${port}" || die "Snell 端口不合法：${port}"
 
   if [[ -n "${existing_psk}" && "${ROTATE_SNELL_PSK}" != "1" ]]; then
-    if [[ -n "${SNELL_PSK}" && "${SNELL_PSK}" != "${existing_psk}" ]]; then
+    if [[ -n "${SNELL_PSK}" && "${SNELL_PSK}"   != "${existing_psk}" ]]; then
       die "Snell 已存在，不能直接更改 PSK；如需轮换请传入 --rotate-snell-psk。"
     fi
     psk="${existing_psk}"
@@ -2575,6 +2869,221 @@ prepare_snell_node() {
     --argjson port "${port}" \
     '{host:$host, node_name:$node_name, port:$port, psk:$psk, version:5}')"
   set_new_state_node "snell" "${node_json}"
+}
+
+prepare_naiveproxy_node() {
+  local existing existing_domain existing_username existing_password existing_name existing_port
+  local domain username password node_name port node_json other_domain
+  existing="$(jq -c '.naiveproxy // null' "${NEW_STATE_FILE}")"
+  existing_domain="$(jq -r 'if . == null then empty else .domain // empty end' <<<"${existing}")"
+  domain="${NAIVE_DOMAIN:-${existing_domain}}"
+  validate_domain "${domain}" || die "NaiveProxy 域名格式不合法：${domain}"
+
+  for other_domain in \
+    "$(jq -r '.xhttp.domain // empty' "${NEW_STATE_FILE}")" \
+    "$(jq -r '.reality.domain // empty' "${NEW_STATE_FILE}")" \
+    "$(jq -r '.xhttp_reality.domain // empty' "${NEW_STATE_FILE}")" \
+    "$(jq -r '.anytls.domain // empty' "${NEW_STATE_FILE}")"; do
+    [[ -z "${other_domain}" || "${other_domain}"   != "${domain}" ]] \
+      || die "NaiveProxy 不能与其它节点使用同一个域名：${domain}"
+  done
+
+  existing_username="$(jq -r 'if . == null then empty else .username // empty end' <<<"${existing}")"
+  existing_password="$(jq -r 'if . == null then empty else .password // empty end' <<<"${existing}")"
+  existing_name="$(jq -r 'if . == null then empty else .node_name // empty end' <<<"${existing}")"
+  existing_port="$(jq -r 'if . == null then 0 else .port // 0 end' <<<"${existing}")"
+
+  if [[ -n "${existing_username}" ]]; then
+    [[ -z "${NAIVE_USERNAME}" || "${NAIVE_USERNAME}" == "${existing_username}" ]] \
+      || die "NaiveProxy 已存在，不能直接更改用户名。"
+    username="${existing_username}"
+  else
+    username="${NAIVE_USERNAME:-proxy-$(openssl rand -hex 4)}"
+  fi
+  validate_naive_username "${username}" || die "NaiveProxy 用户名格式不合法。"
+
+  if [[ -n "${existing_password}" && "${ROTATE_NAIVE_PASSWORD}" != "1" ]]; then
+    if [[ -n "${NAIVE_PASSWORD}" && "${NAIVE_PASSWORD}"   != "${existing_password}" ]]; then
+      die "NaiveProxy 已存在，不能直接更改密码；如需轮换请传入 --rotate-naive-password。"
+    fi
+    password="${existing_password}"
+  else
+    password="${NAIVE_PASSWORD:-$(openssl rand -hex 16)}"
+  fi
+  validate_naive_password "${password}" \
+    || die "NaiveProxy 密码长度必须为 12-128，且只能包含字母、数字和._~!@%+=:-。"
+
+  if [[ "${existing_port}"   != "0" && "${NAIVE_PORT_EXPLICIT}" == "1" && "${NAIVE_PORT}"   != "${existing_port}" ]]; then
+    die "NaiveProxy 已使用端口 ${existing_port}，不能直接改为 ${NAIVE_PORT}；请先迁移节点。"
+  fi
+  port="${existing_port}"
+  if [[ "${port}" == "0" ]]; then
+    port="${NAIVE_PORT}"
+  fi
+  validate_port "${port}" || die "NaiveProxy 后端端口不合法：${port}"
+  node_name="${existing_name:-NAIVE-$(site_brand "${domain}")}"
+
+  node_json="$(jq -n \
+    --arg domain "${domain}" \
+    --arg username "${username}" \
+    --arg password "${password}" \
+    --arg node_name "${node_name}" \
+    --argjson port "${port}" \
+    '{domain:$domain, username:$username, password:$password, node_name:$node_name, port:$port, site_profile:"advisory", site_variant:5}')"
+  set_new_state_node "naiveproxy" "${node_json}"
+}
+
+render_naive_server_json() {
+  local node username password port
+  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  username="$(jq -r '.username' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  port="$(jq -r '.port' <<<"${node}")"
+  jq -n \
+    --arg username "${username}" \
+    --arg password "${password}" \
+    --argjson port "${port}" \
+    '{
+      listen: "127.0.0.1:\($port)",
+      proxy: "https://\($username):\($password)@127.0.0.1:443"
+    }' >"${NAIVE_CONFIG}"
+  chmod 0600 "${NAIVE_CONFIG}"
+  info "已写入 NaiveProxy 服务端配置 ${NAIVE_CONFIG}"
+}
+
+render_caddy_naivefile() {
+  local node domain username password port
+  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  username="$(jq -r '.username' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  port="$(jq -r '.port' <<<"${node}")"
+  tmp="$(mktemp "${CADDY_CONFIG_DIR}/.Caddyfile.XXXXXX")"
+  cat >"${tmp}" <<CADDY_NAIVE
+{
+  order forward_proxy before file_server
+  log {
+    exclude http.log.error
+  }
+}
+
+:443, ${domain} {
+  tls /etc/letsencrypt/live/${domain}/fullchain.pem /etc/letsencrypt/live/${domain}/privkey.pem
+  encode
+  forward_proxy {
+    basic_auth ${username} ${password}
+    hide_ip
+    hide_via
+    probe_resistance
+    upstream https://127.0.0.1:${port}
+  }
+  file_server {
+    root ${WEB_ROOT}/${domain}
+  }
+}
+CADDY_NAIVE
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${CADDY_CONFIG}"
+  info "已写入 Caddy NaiveProxy 配置 ${CADDY_CONFIG}"
+}
+
+write_naive_service() {
+  local tmp
+  tmp="$(mktemp "/etc/systemd/system/.${NAIVE_SERVICE_NAME}.XXXXXX")"
+  cat >"${tmp}" <<NAIVE_SERVICE
+[Unit]
+Description=NaiveProxy server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${NAIVE_USER}
+Group=${NAIVE_USER}
+ExecStart=${NAIVE_BIN} ${NAIVE_CONFIG}
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+NAIVE_SERVICE
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${NAIVE_SERVICE_FILE}"
+}
+
+write_caddy_service() {
+  local tmp
+  tmp="$(mktemp "/etc/systemd/system/.${CADDY_SERVICE_NAME}.XXXXXX")"
+  cat >"${tmp}" <<CADDY_SERVICE
+[Unit]
+Description=Caddy NaiveProxy frontend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=${CADDY_BIN} run --config ${CADDY_CONFIG} --adapter caddyfile
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/caddy-naive /var/log/caddy-naive
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+CADDY_SERVICE
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${CADDY_SERVICE_FILE}"
+}
+
+render_naive_yaml() {
+  local node domain username password node_name node_name_yaml
+  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  username="$(jq -r '.username' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  node_name_yaml="$(jq -Rn --arg value "${node_name}" '$value')"
+  cat <<NAIVE_YAML
+  - name: ${node_name_yaml}
+    type: naive
+    server: ${domain}
+    port: 443
+    username: ${username}
+    password: ${password}
+    udp-over-tcp: true
+    skip-cert-verify: false
+NAIVE_YAML
+}
+
+write_naive_client() {
+  local node domain file tmp
+  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  file="${CLIENT_DIR}/naive-${domain}.yaml"
+  tmp="$(mktemp "${CLIENT_DIR}/.naive.XXXXXX")"
+  {
+    printf 'proxies:\n'
+    render_naive_yaml
+  } >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
 }
 
 render_xhttp_nginx() {
@@ -3170,7 +3679,7 @@ SNELL_CONFIG
 render_snell_surge_line() {
   local node host port node_name psk version
   node="$(jq -c '.snell // empty' "${NEW_STATE_FILE}" 2>/dev/null || true)"
-  if [[ -z "${node}" && -f "${STATE_FILE}" && "${STATE_FILE}" != "${NEW_STATE_FILE}" ]]; then
+  if [[ -z "${node}" && -f "${STATE_FILE}" && "${STATE_FILE}"   != "${NEW_STATE_FILE}" ]]; then
     node="$(jq -c '.snell // empty' "${STATE_FILE}" 2>/dev/null || true)"
   fi
   [[ -n "${node}" ]] || return 0
@@ -3189,7 +3698,7 @@ render_snell_surge_line() {
 render_snell_yaml() {
   local node host port psk version node_name node_name_yaml psk_yaml
   node="$(jq -c '.snell // empty' "${NEW_STATE_FILE}" 2>/dev/null || true)"
-  if [[ -z "${node}" && -f "${STATE_FILE}" && "${STATE_FILE}" != "${NEW_STATE_FILE}" ]]; then
+  if [[ -z "${node}" && -f "${STATE_FILE}" && "${STATE_FILE}"   != "${NEW_STATE_FILE}" ]]; then
     node="$(jq -c '.snell // empty' "${STATE_FILE}" 2>/dev/null || true)"
   fi
   [[ -n "${node}" ]] || return 0
@@ -3214,6 +3723,85 @@ render_snell_yaml() {
     version: ${version}
     udp: true
 CLIENT_SNELL
+}
+
+render_naiveproxy_yaml() {
+  local node domain username password node_name node_name_yaml
+  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}" 2>/dev/null || true)"
+  if [[ -z "${node}" && -f "${STATE_FILE}" && "${STATE_FILE}" != "${NEW_STATE_FILE}" ]]; then
+    node="$(jq -c '.naiveproxy // empty' "${STATE_FILE}" 2>/dev/null || true)"
+  fi
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  username="$(jq -r '.username' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  node_name_yaml="$(jq -Rn --arg v "${node_name}" '$v')"
+  cat <<CLIENT_NAIVE
+  - name: ${node_name_yaml}
+    type: naive
+    server: ${domain}
+    port: 443
+    username: ${username}
+    password: ${password}
+    udp-over-tcp: true
+    skip-cert-verify: false
+CLIENT_NAIVE
+}
+
+render_naiveproxy_uri() {
+  local node domain username password node_name username_encoded password_encoded node_name_encoded
+  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  username="$(jq -r '.username' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  username_encoded="$(printf '%s' "${username}" | jq -sRr @uri)"
+  password_encoded="$(printf '%s' "${password}" | jq -sRr @uri)"
+  node_name_encoded="$(printf '%s' "${node_name}" | jq -sRr @uri)"
+  printf 'naive://%s:%s@%s:443#%s\n' "${username_encoded}" "${password_encoded}" "${domain}" "${node_name_encoded}"
+}
+
+render_naiveproxy_surge_line() {
+  local node domain username password node_name
+  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}" 2>/dev/null || true)"
+  if [[ -z "${node}" && -f "${STATE_FILE}" && "${STATE_FILE}" != "${NEW_STATE_FILE}" ]]; then
+    node="$(jq -c '.naiveproxy // empty' "${STATE_FILE}" 2>/dev/null || true)"
+  fi
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  username="$(jq -r '.username' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  node_name="$(jq -r '.node_name' <<<"${node}")"
+  printf '%s = naive, %s, 443, username=%s, password=%s, tls=true, sni=%s\n' \
+    "${node_name}" "${domain}" "${username}" "${password}" "${domain}"
+}
+
+write_naiveproxy_config() {
+  local node domain username password port file tmp
+  node="$(jq -c '.naiveproxy // empty' "${NEW_STATE_FILE}")"
+  [[ -n "${node}" ]] || return 0
+  domain="$(jq -r '.domain' <<<"${node}")"
+  username="$(jq -r '.username' <<<"${node}")"
+  password="$(jq -r '.password' <<<"${node}")"
+  port="$(jq -r '.port' <<<"${node}")"
+  validate_domain "${domain}" || die "NaiveProxy 状态中的域名不合法。"
+  validate_port "${port}" || die "NaiveProxy 状态中的端口不合法。"
+  validate_naive_username "${username}" || die "NaiveProxy 状态中的用户名不合法。"
+  validate_naive_password "${password}" || die "NaiveProxy 状态中的密码不合法。"
+  file="${CLIENT_DIR}/naive-${domain}.yaml"
+  tmp="$(mktemp "${CLIENT_DIR}/.naive.XXXXXX")"
+  {
+    printf 'proxies:\n'
+    render_naiveproxy_yaml
+  } >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file}"
+  tmp="$(mktemp "${CLIENT_DIR}/.naive-uri.XXXXXX")"
+  render_naiveproxy_uri >"${tmp}"
+  chmod 0600 "${tmp}"
+  mv -f "${tmp}" "${file%.yaml}.uri"
 }
 
 write_snell_config() {
@@ -3766,7 +4354,7 @@ render_stream_config() {
   {
     printf 'stream {\n'
     printf "    log_format proxy_stack '\$remote_addr - [\$time_local] sni=\$ssl_preread_server_name upstream=\$tls_backend status=\$status sent=\$bytes_sent received=\$bytes_received duration=\$session_time';\n"
-    if [[ "${STREAM_CONN_LIMIT}" != "0" ]]; then
+    if [[ "${STREAM_CONN_LIMIT}"   != "0" ]]; then
       printf "    limit_conn_zone \$binary_remote_addr zone=proxy_stack_per_ip:10m;\n"
     fi
     printf "    map \$ssl_preread_server_name \$tls_backend {\n"
@@ -3798,7 +4386,7 @@ render_stream_config() {
         proxy_pass \$tls_backend;
         access_log ${STREAM_LOG} proxy_stack;
 STREAM_REST
-    if [[ "${STREAM_CONN_LIMIT}" != "0" ]]; then
+    if [[ "${STREAM_CONN_LIMIT}"   != "0" ]]; then
       printf '        limit_conn proxy_stack_per_ip %s;\n' "${STREAM_CONN_LIMIT}"
     fi
     cat <<STREAM_REST
@@ -3847,8 +4435,15 @@ install_certbot_hook() {
   cat >"${CERT_HOOK}" <<CERT_HOOK_BODY
 #!/usr/bin/env bash
 set -euo pipefail
-nginx -t
-systemctl reload nginx
+if [[ -f "${STATE_FILE}" ]] && jq -e '.naiveproxy != null' "${STATE_FILE}" >/dev/null 2>&1; then
+  if ! systemctl try-restart "${CADDY_SERVICE_NAME}.service"; then
+    echo "警告：NaiveProxy 证书已更新，但 Caddy 重启失败。" >&2
+    exit 1
+  fi
+else
+  nginx -t
+  systemctl reload nginx
+fi
 if [[ -f "${STATE_FILE}" ]]; then
   domain="\$(jq -r '.anytls.domain // empty' "${STATE_FILE}" 2>/dev/null || true)"
   if [[ -n "\${domain}" && -s "/etc/letsencrypt/live/\${domain}/fullchain.pem" ]]; then
@@ -4180,6 +4775,7 @@ export_clash_content() {
     render_reality_yaml
     render_anytls_yaml
     render_snell_yaml
+    render_naiveproxy_yaml
   )"
   if [[ -z "${body}" ]]; then
     printf 'proxies: []\n'
@@ -4248,6 +4844,7 @@ export_uri_content() {
   render_xhttp_reality_uri
   render_reality_uri
   render_anytls_uri
+  render_naiveproxy_uri
 }
 
 export_json_content() {
@@ -4301,6 +4898,15 @@ export_json_content() {
       port: .snell.port,
       psk: .snell.psk,
       version: (.snell.version // 5)
+    } end),
+    naiveproxy: (if.naiveproxy == null then null else {
+      name:.naiveproxy.node_name,
+      protocol: "naive",
+      domain:.naiveproxy.domain,
+      port: 443,
+      username:.naiveproxy.username,
+      password:.naiveproxy.password,
+      udp_over_tcp: true
     } end)
   }' "${STATE_FILE}"
 }
@@ -4308,6 +4914,7 @@ export_json_content() {
 export_list_content() {
   export_uri_content
   render_snell_surge_line
+  NEW_STATE_FILE="${STATE_FILE}" render_naiveproxy_surge_line
 }
 
 export_client_config() {
@@ -4380,7 +4987,7 @@ doctor_http_route() {
   code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
     -H "Host: ${domain}" \
     "http://127.0.0.1/.well-known/acme-challenge/doctor-check" 2>/dev/null || true)"
-  if [[ -n "${code}" && "${code}" != "000" ]]; then
+  if [[ -n "${code}" && "${code}"   != "000" ]]; then
     doctor_ok "HTTP/80 ACME 路由可达：${domain}（HTTP ${code}）"
   else
     doctor_fail "HTTP/80 ACME 路由不可达：${domain}"
@@ -4411,6 +5018,23 @@ show_doctor() {
   DOCTOR_WARNED=0
 
   echo "================ Proxy Stack Doctor ================"
+  if [[ -f "${STATE_FILE}" ]] && jq -e '.naiveproxy != null' "${STATE_FILE}" >/dev/null 2>&1; then
+    for cmd in jq openssl systemctl curl ss; do doctor_command "${cmd}"; done
+    domain="$(jq -r '.naiveproxy.domain' "${STATE_FILE}")"
+    state_anytls_port="$(jq -r '.naiveproxy.port' "${STATE_FILE}")"
+    if [[ -x "${NAIVE_BIN}" ]] && [[ -x "${CADDY_BIN}" ]]; then doctor_ok "NaiveProxy 二进制可用"; else doctor_fail "NaiveProxy 二进制缺失"; fi
+    if systemctl is-active --quiet "${NAIVE_SERVICE_NAME}.service"; then doctor_ok "NaiveProxy 服务运行中"; else doctor_fail "NaiveProxy 服务未运行"; fi
+    if systemctl is-active --quiet "${CADDY_SERVICE_NAME}.service"; then doctor_ok "Caddy 服务运行中"; else doctor_fail "Caddy 服务未运行"; fi
+    if grep -Fq "forward_proxy" "${CADDY_CONFIG}" 2>/dev/null; then doctor_ok "Caddy forward_proxy 配置存在"; else doctor_fail "Caddy forward_proxy 配置缺失"; fi
+    if port_is_listening "${state_anytls_port}"; then doctor_ok "NaiveProxy 后端监听正常：${state_anytls_port}"; else doctor_fail "NaiveProxy 后端未监听：${state_anytls_port}"; fi
+    if port_is_listening 443; then doctor_ok "Caddy HTTPS 443 监听正常"; else doctor_fail "Caddy HTTPS 443 未监听"; fi
+    doctor_certificate naiveproxy "${domain}"
+    doctor_https_fallback naiveproxy "${domain}"
+    if [[ -f "${WEB_ROOT}/${domain}/index.html" ]]; then doctor_ok "静态站存在"; else doctor_fail "静态站缺失"; fi
+    rm -rf -- "${tmpdir}"
+    if ((DOCTOR_FAILED > 0)); then echo "结果：失败 ${DOCTOR_FAILED} 项，警告 ${DOCTOR_WARNED} 项"; return 1; fi
+    echo "结果：全部通过，警告 ${DOCTOR_WARNED} 项"; return 0
+  fi
   if [[ -f "${STATE_FILE}" ]] && jq -e '.' "${STATE_FILE}" >/dev/null 2>&1; then
     if jq -e '.xhttp != null or .reality != null or .xhttp_reality != null or .anytls != null' \
       "${STATE_FILE}" >/dev/null; then
@@ -4706,21 +5330,24 @@ show_status() {
     def secret($value): if $show == "1" then $value else $hidden end;
     if .xhttp != null then
       "XHTTP\n 域名: \(.xhttp.domain)\n 上行模式: \(.xhttp.mode // "packet-up")\n UUID: \(secret(.xhttp.uuid))\n 路径: \(.xhttp.path)\n 内部端口: \(.xhttp.port)\n VLESS 加密: "
-      + (if (.xhttp.decryption // "none") != "none" then "已启用" else "未启用" end)
+      + (if (.xhttp.decryption // "none")   != "none" then "已启用" else "未启用" end)
     else "XHTTP\n  未安装" end,
     if .reality != null then
       "REALITY\n  域名: \(.reality.domain)\n  UUID: \(secret(.reality.uuid))\n  ShortId: \(.reality.short_id)\n  内部端口: \(.reality.port)"
     else "REALITY\n  未安装" end,
     if .xhttp_reality != null then
       "XHTTP + REALITY\n  域名: \(.xhttp_reality.domain)\n  上行模式: \(.xhttp_reality.mode // "packet-up")\n  UUID: \(secret(.xhttp_reality.uuid))\n  路径: \(.xhttp_reality.path)\n  ShortId: \(.xhttp_reality.short_id)\n  内部端口: \(.xhttp_reality.port)\n  本地回落: 127.0.0.1:" + (.https_fallback_port // 8446 | tostring)
-      + "\n  VLESS 加密: " + (if (.xhttp_reality.decryption // "none") != "none" then "已启用（认证：" + (.xhttp_reality.vless_auth // "mlkem") + "）" else "未启用" end)
+      + "\n  VLESS 加密: " + (if (.xhttp_reality.decryption // "none")   != "none" then "已启用（认证：" + (.xhttp_reality.vless_auth // "mlkem") + "）" else "未启用" end)
     else "XHTTP + REALITY\n  未安装" end,
     if .anytls != null then
       "ANYTLS\n  域名: \(.anytls.domain)\n  密码: \(secret(.anytls.password))\n  内部端口: \(.anytls.port)"
     else "ANYTLS\n  未安装" end,
     if .snell != null then
       "SNELL\n  服务器: \(.snell.host):\(.snell.port)\n  协议版本: v\(.snell.version // 5)\n  PSK: \(secret(.snell.psk))"
-    else "SNELL\n  未安装" end
+    else "SNELL\n 未安装" end,
+    if.naiveproxy!= null then
+      "NAIVEPROXY\n 域名: \(.naiveproxy.domain)\n 用户名: \(.naiveproxy.username)\n 密码: \(secret(.naiveproxy.password))\n 后端端口: \(.naiveproxy.port)\n 公网入口: Caddy HTTPS 443"
+    else "NAIVEPROXY\n 未安装" end
   ' "${STATE_FILE}"
 
   echo
@@ -4729,6 +5356,8 @@ show_status() {
   printf '%s: %s\n' "${XRAY_SERVICE_NAME}" "$(systemctl is-active "${XRAY_SERVICE_NAME}.service" 2>/dev/null || true)"
   printf '%s: %s\n' "${SING_BOX_SERVICE_NAME}" "$(systemctl is-active "${SING_BOX_SERVICE_NAME}.service" 2>/dev/null || true)"
   printf '%s: %s\n' "${SNELL_SERVICE_NAME}" "$(systemctl is-active "${SNELL_SERVICE_NAME}.service" 2>/dev/null || true)"
+  printf '%s: %s\n' "${NAIVE_SERVICE_NAME}" "$(systemctl is-active "${NAIVE_SERVICE_NAME}.service" 2>/dev/null || true)"
+  printf '%s: %s\n' "${CADDY_SERVICE_NAME}" "$(systemctl is-active "${CADDY_SERVICE_NAME}.service" 2>/dev/null || true)"
   printf 'certbot.timer: %s\n' "$(systemctl is-active certbot.timer 2>/dev/null || true)"
 
   local domain
@@ -4737,7 +5366,7 @@ show_status() {
     if [[ -f "/etc/letsencrypt/live/${domain}/fullchain.pem" ]]; then
       printf '证书 %s: %s\n' "${domain}" "$(openssl x509 -in "/etc/letsencrypt/live/${domain}/fullchain.pem" -noout -enddate 2>/dev/null)"
     fi
-  done < <(jq -r '[.xhttp.domain // empty, .reality.domain // empty, .xhttp_reality.domain // empty, .anytls.domain // empty][]' "${STATE_FILE}")
+  done < <(jq -r '[.xhttp.domain // empty, .reality.domain // empty, .xhttp_reality.domain // empty, .anytls.domain // empty,.naiveproxy.domain // empty][]' "${STATE_FILE}")
 
   echo
   echo "================ 监听端口 ================"
@@ -4746,7 +5375,7 @@ show_status() {
     local port port_regex
     while IFS= read -r port; do
       [[ -n "${port}" ]] && ports+=("${port}")
-    done < <(jq -r '[.https_port, .https_fallback_port, .anytls_relay_port, .xhttp.port, .reality.port, .xhttp_reality.port, .anytls.port, .snell.port][] | select(. != null) | tostring' "${STATE_FILE}")
+    done < <(jq -r '[.https_port, .https_fallback_port, .anytls_relay_port, .xhttp.port, .reality.port, .xhttp_reality.port, .anytls.port, .snell.port,.naiveproxy.port][] | select(. != null) | tostring' "${STATE_FILE}")
     port_regex="$(printf '%s\n' "${ports[@]}" | sort -u | paste -sd '|' -)"
     ss -lntp | awk -v ports="${port_regex}" 'NR == 1 || $4 ~ ":(" ports ")$"'
   fi
@@ -4873,6 +5502,81 @@ run_snell_install() {
   print_snell_install_summary
 }
 
+run_naiveproxy_install() {
+  require_naiveproxy_exclusive_host
+  validate_ports
+  install_naiveproxy_dependencies
+  init_state
+  create_naiveproxy_backup
+  INSTALL_TX_ACTIVE=1
+  INSTALL_TX_KIND="naiveproxy"
+  resolve_domains
+  prepare_naiveproxy_node
+
+  local port domain
+  domain="$(jq -r '.naiveproxy.domain' "${NEW_STATE_FILE}")"
+  port="$(jq -r '.naiveproxy.port' "${NEW_STATE_FILE}")"
+  if port_is_listening "${port}" \
+    && ! { systemctl is-active --quiet "${NAIVE_SERVICE_NAME}.service" 2>/dev/null \
+      && [[ -f "${NAIVE_CONFIG}" ]]; }; then
+    die "NaiveProxy 后端端口 ${port} 已被占用。"
+  fi
+  if port_is_listening 443 \
+    && ! { systemctl is-active --quiet "${CADDY_SERVICE_NAME}.service" 2>/dev/null \
+      && [[ -f "${CADDY_CONFIG}" ]]; }; then
+    die "公网 443 已被其它服务占用。"
+  fi
+
+  TMP_RUNTIME="$(mktemp -d)"
+  install_naive_binary
+  install_caddy_naive_binary
+  ensure_naive_user
+  ensure_caddy_user
+  ensure_certificate "${domain}"
+  ensure_static_site "${domain}" 5 advisory 1
+  render_naive_server_json
+  render_caddy_naivefile
+  write_naive_service
+  write_caddy_service
+  write_naive_client
+
+  if ! "${CADDY_BIN}" validate --config "${CADDY_CONFIG}" --adapter caddyfile; then
+    die "Caddy NaiveProxy 配置校验失败"
+  fi
+  systemctl daemon-reload
+  systemctl enable "${NAIVE_SERVICE_NAME}.service" >/dev/null 2>&1
+  systemctl restart "${NAIVE_SERVICE_NAME}.service"
+  systemctl enable "${CADDY_SERVICE_NAME}.service" >/dev/null 2>&1
+  systemctl restart "${CADDY_SERVICE_NAME}.service"
+  systemctl is-active --quiet "${NAIVE_SERVICE_NAME}.service" \
+    || die "NaiveProxy 服务未运行。"
+  systemctl is-active --quiet "${CADDY_SERVICE_NAME}.service" \
+    || die "Caddy NaiveProxy 服务未运行。"
+  port_is_listening "${port}" || die "NaiveProxy 后端端口未监听。"
+  port_is_listening 443 || die "Caddy HTTPS 443 未监听。"
+  install -m 0600 "${NEW_STATE_FILE}" "${STATE_FILE}"
+  install_certbot_hook
+  INSTALL_COMMITTED=1
+
+  if [[ "${INSTALL_CLI}" == "1" ]]; then
+    if ! install_shortcut; then
+      warn "代理栈快捷命令安装失败，但 NaiveProxy 已部署。"
+    fi
+  fi
+
+  echo
+  echo "================ NaiveProxy 部署完成 ================"
+  echo "域名: ${domain}"
+  echo "公网入口: Caddy HTTPS 443"
+  echo "后端: 127.0.0.1:${port}"
+  echo "客户端配置: ${CLIENT_DIR}/naive-${domain}.yaml"
+  echo "URI: ${CLIENT_DIR}/naive-${domain}.uri"
+  echo "服务: ${NAIVE_SERVICE_NAME}.service、${CADDY_SERVICE_NAME}.service"
+  echo "查看凭据: sudo ${CLI_NAME} nodes --show-secrets"
+  echo "配置备份: ${BACKUP_DIR}"
+  echo "===================================================="
+}
+
 cleanup_runtime() {
   if [[ -n "${NEW_STATE_FILE}" && -f "${NEW_STATE_FILE}" ]]; then
     rm -f "${NEW_STATE_FILE}"
@@ -4924,7 +5628,7 @@ main() {
       INTERACTIVE=1
       choose_interactive_mode
     else
-      die "非交互运行必须提供 --mode all|xhttp|reality|xhttp-reality|anytls|snell。"
+      die "非交互运行必须提供 --mode all|xhttp|reality|xhttp-reality|anytls|snell|naiveproxy。"
     fi
   elif [[ "${ACTION}" == "install" && -t 0 ]]; then
     INTERACTIVE=1
@@ -4934,11 +5638,15 @@ main() {
     all|xhttp|reality|xhttp-reality|anytls|snell)
       ;;
     *)
-      die "--mode 只能是 all、xhttp、reality、xhttp-reality、anytls 或 snell。"
+      die "--mode 只能是 all、xhttp、reality、xhttp-reality、anytls、snell 或 naiveproxy。"
       ;;
   esac
   if [[ "${MODE}" == "snell" ]]; then
     run_snell_install
+    return
+  fi
+  if [[ "${MODE}" == "naiveproxy" ]]; then
+    run_naiveproxy_install
     return
   fi
   validate_ports

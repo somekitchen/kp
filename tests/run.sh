@@ -1719,6 +1719,22 @@ SCRIPT
   )
 }
 
+test_naiveproxy_uninstall_state() {
+  (
+    local dir="${TMP_ROOT}/naive-uninstall"
+    mkdir -p "${dir}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/uninstall-nginx-xhttp-reality.sh"
+    STATE_DIR="${dir}"
+    STATE_FILE="${dir}/state.json"
+    printf '%s\n' '{"xhttp":null,"reality":null,"xhttp_reality":null,"anytls":null,"snell":null,"naiveproxy":{"domain":"n.example.com","port":8449}}' >"${STATE_FILE}"
+    state_has naiveproxy || fail "naiveproxy state missing"
+    MODE=naiveproxy
+    update_state_after_removal
+    jq -e '.naiveproxy == null' "${STATE_FILE}" >/dev/null || fail "naive state not cleared"
+  )
+}
+
 test_snell_uninstall_state() {
   (
     local dir="${TMP_ROOT}/snell-uninstall"
@@ -2024,6 +2040,7 @@ run_test 'xhttp mode selection' test_xhttp_mode
 run_test 'snell config and export' test_snell_config_and_export
 run_test 'snell auto host detection' test_snell_auto_host
 run_test 'snell uninstall state' test_snell_uninstall_state
+run_test 'naiveproxy uninstall state' test_naiveproxy_uninstall_state
 run_test 'snell install flow' test_snell_install_flow
 run_test 'uninstall preserves snell' test_uninstall_preserves_snell
 run_test 'xhttp reality client' test_xhttp_reality_client
@@ -2039,3 +2056,71 @@ run_test 'uninstall failure triggers restore' test_uninstall_failure_triggers_re
 
 printf '\n%d tests, %d failures\n' "${TESTS}" "${FAILURES}"
 ((FAILURES == 0))
+
+test_naiveproxy_config_and_scope() {
+  (
+    local base="${TMP_ROOT}/naiveproxy"
+    local state="${base}/state.json"
+    local new_state="${base}/new-state.json"
+    local clients="${base}/clients"
+    local caddy
+    mkdir -p "${base}" "${clients}"
+    jq -n '{version:2, xhttp:null, reality:null, xhttp_reality:null, anytls:null, snell:null, naiveproxy:null}' >"${state}"
+    cp "${state}" "${new_state}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    STATE_DIR="${base}"
+    STATE_FILE="${state}"
+    NEW_STATE_FILE="${new_state}"
+    CLIENT_DIR="${clients}"
+    NAIVE_CONFIG_DIR="${base}/etc/naive"
+    NAIVE_CONFIG="${NAIVE_CONFIG_DIR}/server.json"
+    CADDY_CONFIG_DIR="${base}/etc/caddy"
+    CADDY_CONFIG="${CADDY_CONFIG_DIR}/Caddyfile"
+    MODE="all"
+    if install_uses_protocol naiveproxy; then fail "all must not include naiveproxy"; fi
+    MODE="naiveproxy"
+    install_uses_protocol naiveproxy || fail "naiveproxy scope missing"
+    parse_args install --mode naiveproxy --naive-domain n.example.com --naive-username alice --naive-password '0123456789abcdef'
+    assert_eq "n.example.com" "${NAIVE_DOMAIN}"
+    assert_eq "alice" "${NAIVE_USERNAME}"
+    prepare_naiveproxy_node
+    jq -e '.naiveproxy.domain == "n.example.com" and .naiveproxy.username == "alice" and .naiveproxy.password == "0123456789abcdef"' "${new_state}" >/dev/null || fail "naive state missing"
+    mkdir -p "${NAIVE_CONFIG_DIR}" "${CADDY_CONFIG_DIR}" "${clients}"
+    render_naive_server_json >/dev/null
+    jq -e '.listen == "127.0.0.1:8449" and (.proxy | startswith("https://alice:0123456789abcdef@127.0.0.1:443"))' "${NAIVE_CONFIG}" >/dev/null || fail "naive server config invalid"
+    render_caddy_naivefile >/dev/null
+    grep -Fq 'forward_proxy {' "${CADDY_CONFIG}" || fail "caddy forward_proxy missing"
+    grep -Fq 'upstream https://127.0.0.1:8449' "${CADDY_CONFIG}" || fail "caddy upstream missing"
+    grep -Fq ":443, n.example.com {" "${CADDY_CONFIG}" || fail "caddy 443 site missing"
+    write_naiveproxy_config
+    grep -Fq 'type: naive' "${clients}/naive-n.example.com.yaml" || fail "naive client yaml missing"
+    cp "${new_state}" "${state}"
+    STATE_FILE="${state}"
+    NEW_STATE_FILE="${state}"
+    export_clash_content | grep -Fq 'type: naive' || fail "clash export missing naive"
+    export_uri_content | grep -Fq 'naive://alice:' || fail "uri export missing naive"
+    export_json_content | jq -e '.naiveproxy.protocol == "naive"' >/dev/null || fail "json export missing naive"
+  )
+}
+
+test_naiveproxy_requires_exclusive_host() {
+  (
+    local base="${TMP_ROOT}/naive-exclusive"
+    local fake_bin="${base}/bin"
+    mkdir -p "${base}" "${fake_bin}"
+    printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"${fake_bin}/systemctl"
+    chmod 0755 "${fake_bin}/systemctl"
+    export PATH="${fake_bin}:${PATH}"
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/scripts/deploy-nginx-proxy-stack.sh"
+    STATE_FILE="${base}/state.json"
+    printf '%s\n' '{"xhttp":{"domain":"x.example.com"},"naiveproxy":null}' >"${STATE_FILE}"
+    if (require_naiveproxy_exclusive_host) >/dev/null 2>&1; then
+      fail "existing xhttp should block naiveproxy"
+    fi
+  )
+}
+
+run_test 'naiveproxy config and scope' test_naiveproxy_config_and_scope
+run_test 'naiveproxy requires exclusive host' test_naiveproxy_requires_exclusive_host
